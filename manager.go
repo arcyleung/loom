@@ -1,0 +1,372 @@
+package loom
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+type ManagerOptions struct {
+	Runner       CommandRunner
+	RuntimeDir   string
+	ScanInterval time.Duration
+	DisableFwd   bool
+}
+
+type SiteState struct {
+	Site      Site       `json:"site"`
+	Status    string     `json:"status"`
+	Error     string     `json:"error,omitempty"`
+	LastScan  time.Time  `json:"last_scan,omitempty"`
+	LastError time.Time  `json:"last_error,omitempty"`
+	Discovery Discovery  `json:"-"`
+	Forwards  []*Forward `json:"-"`
+}
+
+type Forward struct {
+	SiteID       string `json:"-"`
+	RemoteSocket string `json:"-"`
+	LocalSocket  string `json:"-"`
+	Status       string `json:"status"`
+	Error        string `json:"error,omitempty"`
+	cmd          *exec.Cmd
+}
+
+type Manager struct {
+	mu           sync.RWMutex
+	cfg          Config
+	runner       CommandRunner
+	runtimeDir   string
+	scanInterval time.Duration
+	disableFwd   bool
+	states       map[string]*SiteState
+	forwards     map[string]*Forward
+	ctx          context.Context
+	cancel       context.CancelFunc
+	wg           sync.WaitGroup
+}
+
+func NewManager(cfg Config, opts ManagerOptions) (*Manager, error) {
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	runner := opts.Runner
+	if runner == nil {
+		runner = SSHRunner{}
+	}
+	runtimeDir := opts.RuntimeDir
+	if runtimeDir == "" {
+		var err error
+		runtimeDir, err = os.MkdirTemp("", "loom-")
+		if err != nil {
+			return nil, fmt.Errorf("create runtime dir: %w", err)
+		}
+	}
+	if err := os.MkdirAll(runtimeDir, 0700); err != nil {
+		return nil, fmt.Errorf("create runtime dir: %w", err)
+	}
+	interval := opts.ScanInterval
+	if interval <= 0 {
+		interval = 10 * time.Second
+	}
+	m := &Manager{cfg: cfg, runner: runner, runtimeDir: runtimeDir, scanInterval: interval, disableFwd: opts.DisableFwd, states: make(map[string]*SiteState), forwards: make(map[string]*Forward)}
+	for _, site := range cfg.Sites {
+		m.states[site.ID] = &SiteState{Site: site, Status: "disconnected"}
+	}
+	return m, nil
+}
+
+func (m *Manager) Start(parent context.Context) {
+	m.ctx, m.cancel = context.WithCancel(parent)
+	m.RefreshAll(m.ctx)
+	m.wg.Add(1)
+	go func() {
+		defer m.wg.Done()
+		t := time.NewTicker(m.scanInterval)
+		defer t.Stop()
+		for {
+			select {
+			case <-m.ctx.Done():
+				return
+			case <-t.C:
+				m.RefreshAll(m.ctx)
+			}
+		}
+	}()
+}
+
+func (m *Manager) Stop() {
+	if m.cancel != nil {
+		m.cancel()
+	}
+	m.wg.Wait()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for key, f := range m.forwards {
+		m.stopForwardLocked(key, f)
+	}
+	m.forwards = map[string]*Forward{}
+	_ = os.RemoveAll(m.runtimeDir)
+}
+
+func (m *Manager) RefreshAll(ctx context.Context) {
+	for _, site := range m.cfg.Sites {
+		site := site
+		m.wg.Add(1)
+		go func() {
+			defer m.wg.Done()
+			_ = m.RefreshSite(ctx, site.ID)
+		}()
+	}
+}
+
+func (m *Manager) RefreshSite(ctx context.Context, siteID string) error {
+	m.mu.Lock()
+	state, ok := m.states[siteID]
+	if !ok {
+		m.mu.Unlock()
+		return fmt.Errorf("unknown site %q", siteID)
+	}
+	state.Status = "connecting"
+	state.Error = ""
+	site := state.Site
+	m.mu.Unlock()
+	d, err := Discover(ctx, m.runner, site)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err != nil {
+		state.Status = "error"
+		state.Error = err.Error()
+		state.LastError = time.Now().UTC()
+		return err
+	}
+	state.Status = "healthy"
+	state.Error = ""
+	state.LastScan = time.Now().UTC()
+	state.Discovery = d
+	if !m.disableFwd {
+		m.reconcileForwardsLocked(state)
+	}
+	return nil
+}
+
+func (m *Manager) Snapshot() []SiteState {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	result := make([]SiteState, 0, len(m.states))
+	for _, state := range m.states {
+		copyState := *state
+		copyState.Discovery.Sockets = append([]string(nil), state.Discovery.Sockets...)
+		copyState.Discovery.Panes = append([]Pane(nil), state.Discovery.Panes...)
+		copyState.Forwards = nil
+		for _, f := range state.Forwards {
+			copyForward := *f
+			copyState.Forwards = append(copyState.Forwards, &copyForward)
+		}
+		result = append(result, copyState)
+	}
+	sort.Slice(result, func(i, j int) bool { return result[i].Site.ID < result[j].Site.ID })
+	return result
+}
+
+func socketID(siteID, socket string) string {
+	h := sha256.Sum256([]byte(siteID + "\x00" + socket))
+	return hex.EncodeToString(h[:])[:16]
+}
+
+func targetID(siteID, socket, session string) string {
+	h := sha256.Sum256([]byte(siteID + "\x00" + socket + "\x00" + session))
+	return hex.EncodeToString(h[:])[:20]
+}
+
+func (m *Manager) LookupTarget(siteID, socketRef, sessionRef string) (Site, string, string, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	state, ok := m.states[siteID]
+	if !ok {
+		return Site{}, "", "", false
+	}
+	for _, socket := range state.Discovery.Sockets {
+		if socketID(siteID, socket) != socketRef {
+			continue
+		}
+		for _, pane := range state.Discovery.Panes {
+			if pane.Socket == socket && (pane.SessionID == sessionRef || targetID(siteID, socket, pane.SessionID) == sessionRef) {
+				return state.Site, socket, pane.SessionName, true
+			}
+		}
+	}
+	return Site{}, "", "", false
+}
+
+func (m *Manager) localSocket(siteID, remote string) string {
+	return filepath.Join(m.runtimeDir, siteID+"-"+socketID(siteID, remote)+".sock")
+}
+
+func (m *Manager) localForward(siteID, remote string) (string, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	f, ok := m.forwards[siteID+"\x00"+remote]
+	if !ok || f.Status != "healthy" {
+		return "", false
+	}
+	if _, err := os.Stat(f.LocalSocket); err != nil {
+		return "", false
+	}
+	return f.LocalSocket, true
+}
+
+func (m *Manager) reconcileForwardsLocked(state *SiteState) {
+	wanted := make(map[string]bool, len(state.Discovery.Sockets))
+	for _, remote := range state.Discovery.Sockets {
+		key := state.Site.ID + "\x00" + remote
+		wanted[key] = true
+		if _, ok := m.forwards[key]; ok {
+			continue
+		}
+		f := &Forward{SiteID: state.Site.ID, RemoteSocket: remote, LocalSocket: m.localSocket(state.Site.ID, remote), Status: "connecting"}
+		m.forwards[key] = f
+		m.startForwardLocked(key, f, state.Site)
+	}
+	for key, f := range m.forwards {
+		if !strings.HasPrefix(key, state.Site.ID+"\x00") || wanted[key] {
+			continue
+		}
+		m.stopForwardLocked(key, f)
+		delete(m.forwards, key)
+	}
+	state.Forwards = state.Forwards[:0]
+	for key, f := range m.forwards {
+		if strings.HasPrefix(key, state.Site.ID+"\x00") {
+			state.Forwards = append(state.Forwards, f)
+		}
+	}
+}
+
+func (m *Manager) startForwardLocked(key string, f *Forward, site Site) {
+	args := []string{"-N", "-T", "-o", "BatchMode=yes", "-o", "ExitOnForwardFailure=yes", "-o", "StreamLocalBindUnlink=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=8"}
+	if site.Port != 22 {
+		args = append(args, "-p", fmt.Sprint(site.Port))
+	}
+	if site.IdentityFile != "" {
+		args = append(args, "-i", site.IdentityFile)
+	}
+	if site.KnownHostsFile != "" {
+		args = append(args, "-o", "UserKnownHostsFile="+site.KnownHostsFile)
+	}
+	args = append(args, "-L", f.LocalSocket+":"+f.RemoteSocket, site.Address())
+	f.cmd = exec.Command("ssh", args...)
+	if err := f.cmd.Start(); err != nil {
+		f.Status, f.Error = "error", err.Error()
+		return
+	}
+	f.Status = "healthy"
+	go func() {
+		err := f.cmd.Wait()
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if current, ok := m.forwards[key]; !ok || current != f {
+			return
+		}
+		f.Status = "error"
+		if err != nil {
+			f.Error = err.Error()
+		}
+	}()
+}
+
+func (m *Manager) stopForwardLocked(key string, f *Forward) {
+	if f.cmd != nil && f.cmd.Process != nil {
+		_ = f.cmd.Process.Kill()
+	}
+	_ = os.Remove(f.LocalSocket)
+	delete(m.forwards, key)
+}
+
+type SpawnRequest struct {
+	AgentID string            `json:"agent_id"`
+	Command []string          `json:"command"`
+	CWD     string            `json:"cwd,omitempty"`
+	Env     map[string]string `json:"env,omitempty"`
+}
+
+var envKeyPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
+
+func (m *Manager) Spawn(ctx context.Context, siteID string, req SpawnRequest) error {
+	if !idPattern.MatchString(req.AgentID) {
+		return fmt.Errorf("invalid agent_id")
+	}
+	if len(req.Command) == 0 || !allowedAgent(req.Command[0]) {
+		return fmt.Errorf("command must start with an allowed agent executable")
+	}
+	if strings.ContainsAny(req.CWD, "\x00\r\n") {
+		return fmt.Errorf("invalid cwd")
+	}
+	for key, value := range req.Env {
+		if !envKeyPattern.MatchString(key) || strings.ContainsAny(value, "\x00\r\n") {
+			return fmt.Errorf("invalid environment")
+		}
+	}
+	m.mu.RLock()
+	state, ok := m.states[siteID]
+	if !ok {
+		m.mu.RUnlock()
+		return fmt.Errorf("unknown site")
+	}
+	for _, pane := range state.Discovery.Panes {
+		if pane.SessionName == req.AgentID {
+			m.mu.RUnlock()
+			return fmt.Errorf("agent_exists")
+		}
+	}
+	site := state.Site
+	m.mu.RUnlock()
+	parts := []string{"tmux", "new-session", "-d", "-s", shellQuote(req.AgentID), "--"}
+	command := make([]string, len(req.Command))
+	for i, arg := range req.Command {
+		if strings.ContainsAny(arg, "\x00\r\n") || arg == "" {
+			return fmt.Errorf("invalid command argument")
+		}
+		command[i] = shellQuote(arg)
+	}
+	remote := strings.Join(parts, " ") + " " + strings.Join(command, " ")
+	if req.CWD != "" {
+		remote = "cd " + shellQuote(req.CWD) + " && " + remote
+	}
+	if len(req.Env) > 0 {
+		keys := make([]string, 0, len(req.Env))
+		for key := range req.Env {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		prefix := make([]string, 0, len(keys))
+		for _, key := range keys {
+			prefix = append(prefix, "export "+key+"="+shellQuote(req.Env[key]))
+		}
+		remote = strings.Join(prefix, "; ") + "; " + remote
+	}
+	if _, err := m.runner.Run(ctx, site, remote); err != nil {
+		return err
+	}
+	return m.RefreshSite(ctx, siteID)
+}
+
+func allowedAgent(command string) bool {
+	switch command {
+	case "claude", "codex", "opencode", "codeagentcli":
+		return true
+	default:
+		return false
+	}
+}
+
+func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'" }
