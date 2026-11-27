@@ -8,6 +8,7 @@ set -Eeuo pipefail
 repo_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 runtime_dir=${LOOM_DEV_RUNTIME_DIR:-"$repo_dir/.loom-dev"}
 binary="$runtime_dir/loom"
+log_file=${LOOM_DEV_LOG:-"$runtime_dir/loom.log"}
 config_path=${LOOM_CONFIG:-./hosts.yaml}
 listen_addr=${LOOM_LISTEN:-0.0.0.0:4567}
 watch_interval=${LOOM_WATCH_INTERVAL:-1}
@@ -51,6 +52,7 @@ done
 
 cd -- "$repo_dir"
 mkdir -p -- "$runtime_dir"
+exec > >(tee -a "$log_file") 2>&1
 
 snapshot() {
 	find . \
