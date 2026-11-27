@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"os"
 	"os/exec"
 	"strings"
 	"sync"
@@ -279,7 +280,7 @@ func (s *Server) terminal(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "target_stale"})
 		return
 	}
-	localSocket, ok := s.Manager.localForward(site.ID, remoteSocket)
+	_, ok = s.Manager.localForward(site.ID, remoteSocket)
 	if !ok {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "forward_failed"})
 		return
@@ -300,7 +301,36 @@ func (s *Server) terminal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer conn.Close()
-	cmd := exec.Command("tmux", "-S", localSocket, "attach-session", "-t", sessionName)
+	// A tmux Unix socket relies on same-user peer credentials.  An SSH
+	// stream-local forward carries the byte stream but cannot preserve those
+	// credentials, so some tmux servers reject a client through the forwarded
+	// socket with "not a terminal".  Keep the forward for discovery/liveness,
+	// and attach through the site's SSH connection with a real PTY instead.
+	sshArgs := []string{"-tt", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=8"}
+	if site.Port != 22 {
+		sshArgs = append(sshArgs, "-p", fmt.Sprint(site.Port))
+	}
+	if site.IdentityFile != "" {
+		sshArgs = append(sshArgs, "-i", site.IdentityFile)
+	}
+	sshArgs = append(sshArgs, site.User+"@"+site.Host, "tmux -S "+shellQuote(remoteSocket)+" attach-session -t "+shellQuote(sessionName))
+	cmd := exec.Command("ssh", sshArgs...)
+	// tmux uses TERM to select a terminal capability set.  The Go service may
+	// itself run under a supervisor without a terminal environment, even though
+	// pty.Start gives the child a real pseudo-terminal.  Provide a conservative
+	// default so attach works for browser clients in that case.
+	env := make([]string, 0, len(os.Environ())+1)
+	for _, value := range os.Environ() {
+		// Do not inherit the Head's own tmux client marker.  When Loom is
+		// launched from a tmux pane, forwarding TMUX makes the attach command
+		// target the nested client instead of the selected remote server.
+		if strings.HasPrefix(value, "TMUX=") {
+			continue
+		}
+		env = append(env, value)
+	}
+	env = append(env, "TERM=xterm-256color")
+	cmd.Env = env
 	ptmx, err := pty.Start(cmd)
 	if err != nil {
 		_ = conn.WriteJSON(map[string]any{"type": "error", "code": "attach_failed"})

@@ -330,7 +330,10 @@ func (m *Manager) Spawn(ctx context.Context, siteID string, req SpawnRequest) er
 	}
 	site := state.Site
 	m.mu.RUnlock()
-	parts := []string{"tmux", "new-session", "-d", "-s", shellQuote(req.AgentID), "--"}
+	// tmux treats the first argument after -s as the command.  Do not insert
+	// a conventional `--` separator here: older tmux releases accept it as a
+	// command name and silently leave no usable session behind.
+	parts := []string{"tmux", "new-session", "-d", "-s", shellQuote(req.AgentID)}
 	command := make([]string, len(req.Command))
 	for i, arg := range req.Command {
 		if strings.ContainsAny(arg, "\x00\r\n") || arg == "" {
