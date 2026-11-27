@@ -45,6 +45,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/v1/sites", s.sites)
 	mux.HandleFunc("/api/v1/sites/", s.siteAction)
 	mux.HandleFunc("/api/v1/terminal", s.terminal)
+	mux.Handle("/static/", staticHandler())
 	mux.HandleFunc("/", s.ui)
 	return s.auth(mux)
 }
