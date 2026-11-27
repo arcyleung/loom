@@ -38,3 +38,24 @@ func TestLoadConfigRejectsUnknownFieldsAndDuplicateIDs(t *testing.T) {
 		t.Fatal("expected duplicate id error")
 	}
 }
+
+func TestLoadDotEnv(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, ".env")
+	if err := os.WriteFile(path, []byte("# comment\nLOOM_TEST_TOKEN=from-file\nQUOTED=\"hello world\"\nexport SINGLE='value'\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("LOOM_TEST_TOKEN", "from-process")
+	if err := LoadDotEnv(path); err != nil {
+		t.Fatal(err)
+	}
+	if got := os.Getenv("LOOM_TEST_TOKEN"); got != "from-process" {
+		t.Fatalf("process environment was overwritten: %q", got)
+	}
+	if got := os.Getenv("QUOTED"); got != "hello world" {
+		t.Fatalf("quoted value = %q", got)
+	}
+	if got := os.Getenv("SINGLE"); got != "value" {
+		t.Fatalf("single quoted value = %q", got)
+	}
+}

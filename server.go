@@ -27,14 +27,18 @@ type Server struct {
 }
 
 func NewServer(manager *Manager, logger *slog.Logger) (*Server, error) {
-	tokenBytes := make([]byte, 32)
-	if _, err := rand.Read(tokenBytes); err != nil {
-		return nil, fmt.Errorf("generate login token: %w", err)
+	token := strings.TrimSpace(os.Getenv("LOOM_TOKEN"))
+	if token == "" {
+		tokenBytes := make([]byte, 32)
+		if _, err := rand.Read(tokenBytes); err != nil {
+			return nil, fmt.Errorf("generate login token: %w", err)
+		}
+		token = base64.RawURLEncoding.EncodeToString(tokenBytes)
 	}
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Server{Manager: manager, Token: base64.RawURLEncoding.EncodeToString(tokenBytes), Log: logger, Active: map[string]bool{}}, nil
+	return &Server{Manager: manager, Token: token, Log: logger, Active: map[string]bool{}}, nil
 }
 
 func (s *Server) Handler() http.Handler {

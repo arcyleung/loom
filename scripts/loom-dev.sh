@@ -60,10 +60,13 @@ snapshot() {
 		-path './.beads' -prune -o \
 		-path './.codegraph' -prune -o \
 		-path './.loom-dev' -prune -o \
+		-path './.loom-dev' -prune -o \
 		-type f \( \
 			-name '*.go' -o \
 			-name 'go.mod' -o \
 			-name 'go.sum' -o \
+			-name '.env' -o \
+			-name '.env.example' -o \
 			-name 'hosts.yaml' -o \
 			-name '*.sh' -o \
 			-path './static/*' \

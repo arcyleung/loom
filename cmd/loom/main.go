@@ -15,6 +15,10 @@ import (
 )
 
 func main() {
+	if err := loom.LoadDotEnv(".env"); err != nil {
+		fmt.Fprintf(os.Stderr, "dotenv error: %v\n", err)
+		os.Exit(2)
+	}
 	configPath := flag.String("config", "./hosts.yaml", "path to structured hosts YAML (example: --config ./hosts.yaml)")
 	listen := flag.String("listen", "0.0.0.0:4567", "HTTP listen address")
 	flag.Parse()
