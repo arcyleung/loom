@@ -294,22 +294,30 @@ func (s *Server) terminal(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "forward_failed"})
 		return
 	}
-	key := siteID + "\x00" + socketRef + "\x00" + sessionName
+	key := siteID + "\x00" + socketRef + "\x00" + attachTarget
 	s.Mu.Lock()
-	if s.Active[key] {
-		s.Mu.Unlock()
-		writeJSON(w, http.StatusConflict, map[string]any{"error": "target_busy"})
-		return
+	writer := !s.Active[key]
+	if writer {
+		s.Active[key] = true
 	}
-	s.Active[key] = true
 	s.Mu.Unlock()
-	defer func() { s.Mu.Lock(); delete(s.Active, key); s.Mu.Unlock() }()
+	defer func() {
+		if !writer {
+			return
+		}
+		s.Mu.Lock()
+		delete(s.Active, key)
+		s.Mu.Unlock()
+	}()
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }, ReadBufferSize: 4096, WriteBufferSize: 4096}
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
 	}
 	defer conn.Close()
+	if !writer {
+		_ = conn.WriteJSON(map[string]any{"type": "state", "state": "readonly"})
+	}
 	// A tmux Unix socket relies on same-user peer credentials.  An SSH
 	// stream-local forward carries the byte stream but cannot preserve those
 	// credentials, so some tmux servers reject a client through the forwarded
@@ -382,7 +390,9 @@ func (s *Server) terminal(w http.ResponseWriter, r *http.Request) {
 		}
 		switch msg.Type {
 		case "input":
-			_, _ = ptmx.Write([]byte(msg.Data))
+			if writer {
+				_, _ = ptmx.Write([]byte(msg.Data))
+			}
 		case "resize":
 			if msg.Rows > 0 && msg.Cols > 0 {
 				_ = pty.Setsize(ptmx, &pty.Winsize{Rows: msg.Rows, Cols: msg.Cols})
