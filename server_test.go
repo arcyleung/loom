@@ -43,7 +43,7 @@ func TestLookupTargetPaneSelectsRecognizedAgent(t *testing.T) {
 	}}
 	socketRef := socketID("node-a", "/tmp/tmux-0/default")
 	site, socket, session, target, pane, ok := m.LookupTargetPane("node-a", socketRef, "$1", "")
-	if !ok || site.ID != "node-a" || socket == "" || session != "review" || target != "$1:@1.%1" || pane != "%1" {
+	if !ok || site.ID != "node-a" || socket == "" || session != "review" || target != "review:@1.%1" || pane != "%1" {
 		t.Fatalf("unexpected target: site=%#v socket=%q session=%q target=%q pane=%q ok=%v", site, socket, session, target, pane, ok)
 	}
 	if _, _, _, _, _, ok := m.LookupTargetPane("node-a", socketRef, "$1", "%2"); ok {

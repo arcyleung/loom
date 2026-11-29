@@ -214,7 +214,10 @@ func (m *Manager) LookupTargetPane(siteID, socketRef, sessionRef, paneRef string
 			if paneRef != "" && pane.PaneID != paneRef {
 				continue
 			}
-			attachTarget := pane.SessionID + ":" + pane.WindowID + "." + pane.PaneID
+			// tmux accepts stable session names together with its internal window
+			// and pane IDs. Using the name avoids relying on a shell-visible
+			// session ID such as "$1" in the attach target.
+			attachTarget := pane.SessionName + ":" + pane.WindowID + "." + pane.PaneID
 			return state.Site, socket, pane.SessionName, attachTarget, pane.PaneID, true
 		}
 	}
