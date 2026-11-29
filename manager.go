@@ -189,23 +189,36 @@ func targetID(siteID, socket, session string) string {
 }
 
 func (m *Manager) LookupTarget(siteID, socketRef, sessionRef string) (Site, string, string, bool) {
+	site, socket, session, _, _, ok := m.LookupTargetPane(siteID, socketRef, sessionRef, "")
+	return site, socket, session, ok
+}
+
+// LookupTargetPane validates a browser target and returns the remote tmux
+// pane target to select when attaching. An empty paneRef selects the first
+// recognized agent pane in the session.
+func (m *Manager) LookupTargetPane(siteID, socketRef, sessionRef, paneRef string) (Site, string, string, string, string, bool) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	state, ok := m.states[siteID]
 	if !ok {
-		return Site{}, "", "", false
+		return Site{}, "", "", "", "", false
 	}
 	for _, socket := range state.Discovery.Sockets {
 		if socketID(siteID, socket) != socketRef {
 			continue
 		}
 		for _, pane := range state.Discovery.Panes {
-			if pane.Socket == socket && (pane.SessionID == sessionRef || targetID(siteID, socket, pane.SessionID) == sessionRef) {
-				return state.Site, socket, pane.SessionName, true
+			if pane.Socket != socket || (pane.SessionID != sessionRef && targetID(siteID, socket, pane.SessionID) != sessionRef) || pane.Agent == "" {
+				continue
 			}
+			if paneRef != "" && pane.PaneID != paneRef {
+				continue
+			}
+			attachTarget := pane.SessionID + ":" + pane.WindowID + "." + pane.PaneID
+			return state.Site, socket, pane.SessionName, attachTarget, pane.PaneID, true
 		}
 	}
-	return Site{}, "", "", false
+	return Site{}, "", "", "", "", false
 }
 
 func (m *Manager) localSocket(siteID, remote string) string {

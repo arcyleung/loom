@@ -160,6 +160,7 @@ type sessionView struct {
 	ID      string       `json:"id"`
 	Name    string       `json:"name"`
 	Agent   string       `json:"agent,omitempty"`
+	PaneID  string       `json:"pane_id"`
 	Windows []windowView `json:"windows"`
 }
 
@@ -171,6 +172,7 @@ type windowView struct {
 
 type paneView struct {
 	ID             string `json:"id"`
+	WindowID       string `json:"window_id"`
 	PID            int    `json:"pid"`
 	CurrentCommand string `json:"current_command"`
 	Agent          string `json:"agent,omitempty"`
@@ -199,12 +201,14 @@ func buildSiteView(state SiteState) siteView {
 		}
 		seen := map[string]int{}
 		for _, pane := range state.Discovery.Panes {
-			if pane.Socket != remote {
+			// Keep the tree focused on agent panes. Shells and helper processes
+			// remain available inside tmux but are not useful targets here.
+			if pane.Socket != remote || pane.Agent == "" {
 				continue
 			}
 			idx, ok := seen[pane.SessionID]
 			if !ok {
-				sv.Sessions = append(sv.Sessions, sessionView{ID: targetID(state.Site.ID, remote, pane.SessionID), Name: pane.SessionName, Agent: pane.Agent, Windows: []windowView{}})
+				sv.Sessions = append(sv.Sessions, sessionView{ID: targetID(state.Site.ID, remote, pane.SessionID), Name: pane.SessionName, Agent: pane.Agent, PaneID: pane.PaneID, Windows: []windowView{}})
 				idx = len(sv.Sessions) - 1
 				seen[pane.SessionID] = idx
 			} else if sv.Sessions[idx].Agent == "" && pane.Agent != "" {
@@ -221,7 +225,7 @@ func buildSiteView(state SiteState) siteView {
 				session.Windows = append(session.Windows, windowView{ID: pane.WindowID, Name: pane.WindowName})
 				winIdx = len(session.Windows) - 1
 			}
-			session.Windows[winIdx].Panes = append(session.Windows[winIdx].Panes, paneView{ID: pane.PaneID, PID: pane.PanePID, CurrentCommand: pane.CurrentCommand, Agent: pane.Agent})
+			session.Windows[winIdx].Panes = append(session.Windows[winIdx].Panes, paneView{ID: pane.PaneID, WindowID: pane.WindowID, PID: pane.PanePID, CurrentCommand: pane.CurrentCommand, Agent: pane.Agent})
 		}
 		v.Sockets = append(v.Sockets, sv)
 	}
@@ -279,8 +283,8 @@ func (s *Server) terminal(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "websocket_required"})
 		return
 	}
-	siteID, socketRef, sessionRef := r.URL.Query().Get("site_id"), r.URL.Query().Get("socket_id"), r.URL.Query().Get("session_id")
-	site, remoteSocket, sessionName, ok := s.Manager.LookupTarget(siteID, socketRef, sessionRef)
+	siteID, socketRef, sessionRef, paneRef := r.URL.Query().Get("site_id"), r.URL.Query().Get("socket_id"), r.URL.Query().Get("session_id"), r.URL.Query().Get("pane_id")
+	site, remoteSocket, sessionName, attachTarget, _, ok := s.Manager.LookupTargetPane(siteID, socketRef, sessionRef, paneRef)
 	if !ok {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "target_stale"})
 		return
@@ -318,7 +322,7 @@ func (s *Server) terminal(w http.ResponseWriter, r *http.Request) {
 	if site.IdentityFile != "" {
 		sshArgs = append(sshArgs, "-i", site.IdentityFile)
 	}
-	sshArgs = append(sshArgs, site.User+"@"+site.Host, "tmux -S "+shellQuote(remoteSocket)+" attach-session -t "+shellQuote(sessionName))
+	sshArgs = append(sshArgs, site.User+"@"+site.Host, "tmux -S "+shellQuote(remoteSocket)+" attach-session -t "+shellQuote(attachTarget))
 	cmd := exec.Command("ssh", sshArgs...)
 	// tmux uses TERM to select a terminal capability set.  The Go service may
 	// itself run under a supervisor without a terminal environment, even though

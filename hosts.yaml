@@ -1,21 +1,21 @@
 sites:
   - id: node-a
-    name: node-a
+    name: 7.156.133.55
     host: 7.156.133.55
     user: root
     port: 22
   - id: node-b
-    name: node-b
+    name: 10.170.22.80
     host: 10.170.22.80
     user: root
     port: 22
   - id: node-c
-    name: node-c
+    name: 10.170.22.163
     host: 10.170.22.163
     user: root
     port: 22
   - id: node-d
-    name: node-d
+    name: 10.170.22.76
     host: 10.170.22.76
     user: root
     port: 22
