@@ -315,7 +315,7 @@ func (s *Server) terminal(w http.ResponseWriter, r *http.Request) {
 	// credentials, so some tmux servers reject a client through the forwarded
 	// socket with "not a terminal".  Keep the forward for discovery/liveness,
 	// and attach through the site's SSH connection with a real PTY instead.
-	sshArgs := []string{"-tt", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=8"}
+	sshArgs := []string{"-tt", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3"}
 	if site.Port != 22 {
 		sshArgs = append(sshArgs, "-p", fmt.Sprint(site.Port))
 	}
@@ -356,6 +356,9 @@ func (s *Server) terminal(w http.ResponseWriter, r *http.Request) {
 				_ = conn.WriteMessage(websocket.BinaryMessage, append([]byte(nil), buf[:n]...))
 			}
 			if readErr != nil {
+				s.Log.Info("terminal PTY ended", "site", site.ID, "session", sessionName, "target", attachTarget, "error", readErr)
+				_ = conn.WriteJSON(map[string]any{"type": "state", "state": "closed"})
+				_ = conn.Close()
 				return
 			}
 		}
