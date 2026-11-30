@@ -1,6 +1,7 @@
 package loom
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/base64"
@@ -48,6 +49,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/logout", s.logout)
 	mux.HandleFunc("/api/v1/sites", s.sites)
 	mux.HandleFunc("/api/v1/sites/", s.siteAction)
+	mux.HandleFunc("/api/v1/notes", s.notes)
+	mux.HandleFunc("/api/v1/notes/chat", s.notesChat)
 	mux.HandleFunc("/api/v1/terminal", s.terminal)
 	mux.Handle("/static/", staticHandler())
 	mux.HandleFunc("/", s.ui)
@@ -276,6 +279,56 @@ func (s *Server) siteAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusNotFound, map[string]any{"error": "not_found"})
+}
+
+type notesChatRequest struct {
+	Message string `json:"message"`
+	XML     string `json:"xml,omitempty"`
+}
+
+type notesChatResponse struct {
+	Schema   string `json:"schema"`
+	Reply    string `json:"reply"`
+	XML      string `json:"xml"`
+	Provider string `json:"provider"`
+}
+
+func (s *Server) notes(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	states := s.Manager.Snapshot()
+	sites := make([]siteView, 0, len(states))
+	for _, state := range states {
+		sites = append(sites, buildSiteView(state))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"schema": "loom.v1", "xml": notesDiagramXML(states), "sites": sites})
+}
+
+func (s *Server) notesChat(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 128<<10)
+	var req notesChatRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Message) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "message_required"})
+		return
+	}
+	xml := req.XML
+	if !strings.Contains(xml, "<mxGraphModel") {
+		xml = notesDiagramXML(s.Manager.Snapshot())
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+	defer cancel()
+	reply, updated, provider, err := runCodexNotes(ctx, req.Message, xml, s.Manager.Snapshot())
+	if err != nil {
+		reply, updated = fallbackNotes(req.Message, xml, s.Manager.Snapshot())
+		provider = "local-fallback"
+	}
+	writeJSON(w, http.StatusOK, notesChatResponse{Schema: "loom.v1", Reply: reply, XML: updated, Provider: provider})
 }
 
 func (s *Server) terminal(w http.ResponseWriter, r *http.Request) {

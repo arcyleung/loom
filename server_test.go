@@ -1,6 +1,9 @@
 package loom
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestBuildSiteViewShowsOnlyAgentPanes(t *testing.T) {
 	state := SiteState{
@@ -48,5 +51,16 @@ func TestLookupTargetPaneSelectsRecognizedAgent(t *testing.T) {
 	}
 	if _, _, _, _, _, ok := m.LookupTargetPane("node-a", socketRef, "$1", "%2"); ok {
 		t.Fatal("non-agent pane should not be a valid target")
+	}
+}
+
+func TestNotesDiagramAndOperations(t *testing.T) {
+	xml := notesDiagramXML([]SiteState{{Site: Site{Name: "10.0.0.1", Host: "10.0.0.1"}, Status: "healthy"}})
+	if !strings.Contains(xml, "10.0.0.1") || !strings.Contains(xml, "<mxGraphModel") {
+		t.Fatalf("unexpected notes XML: %s", xml)
+	}
+	updated := applyNotesOperations(xml, []notesOperation{{Op: "add_note", Text: "remember this"}})
+	if !strings.Contains(updated, "remember this") {
+		t.Fatalf("operation did not update diagram: %s", updated)
 	}
 }
