@@ -1,0 +1,20 @@
+services:
+  loom:
+    build:
+      context: .
+    ports:
+      - "4567:4567"
+    environment:
+      LOOM_TOKEN: "${LOOM_TOKEN:-}"
+    volumes:
+      - "./hosts.yaml:/app/hosts.yaml:ro"
+      - "${LOOM_SSH_DIR:-${HOME}/.ssh}:/root/.ssh:ro"
+    restart: unless-stopped
+    depends_on:
+      - diagrams
+
+  diagrams:
+    image: jgraph/drawio:latest
+    ports:
+      - "8080:8080"
+    restart: unless-stopped

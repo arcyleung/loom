@@ -1,0 +1,9 @@
+.git
+.beads
+.codegraph
+.humans
+.loom-dev
+.env
+Dockerfile
+docker-compose.yml
+*.log
