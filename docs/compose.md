@@ -15,12 +15,20 @@ openssl rand -hex 32
 ```
 
 The Loom container needs the SSH private keys and known-hosts file used by
-`hosts.yaml`. By default Compose mounts `$HOME/.ssh` from the host into `/root/.ssh` in
-the container; set `LOOM_SSH_DIR` when the keys are stored elsewhere:
+`hosts.yaml`. By default Compose mounts `$HOME/.ssh` from the host into
+`/root/.ssh` in the container; set `LOOM_SSH_DIR` when the keys are stored
+elsewhere. If the host uses an HTTPS proxy with a private CA, set
+`LOOM_CA_CERT` to that certificate so the image build can download Alpine and
+Go dependencies:
 
 ```bash
-LOOM_SSH_DIR="$HOME/.ssh" docker compose up --build
+LOOM_SSH_DIR="$HOME/.ssh" \
+LOOM_CA_CERT="/path/to/proxy-ca.crt" \
+docker compose up --build
 ```
+
+The CA is mounted only as a BuildKit secret and is not copied into the final
+image. On hosts without a private proxy CA, omit `LOOM_CA_CERT`.
 
 Open `http://<loom-host>:4567/login` and enter `LOOM_TOKEN` from `.env`.
 Open the Notes tab after login; its embedded editor uses the Compose-published

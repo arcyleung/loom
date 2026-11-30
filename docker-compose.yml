@@ -2,6 +2,12 @@ services:
   loom:
     build:
       context: .
+      args:
+        HTTP_PROXY: "${HTTP_PROXY:-}"
+        HTTPS_PROXY: "${HTTPS_PROXY:-}"
+        NO_PROXY: "${NO_PROXY:-}"
+      secrets:
+        - proxy_ca
     ports:
       - "4567:4567"
     environment:
@@ -18,3 +24,7 @@ services:
     ports:
       - "8080:8080"
     restart: unless-stopped
+
+secrets:
+  proxy_ca:
+    file: "${LOOM_CA_CERT:-/dev/null}"
