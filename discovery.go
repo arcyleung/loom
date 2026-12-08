@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -12,7 +13,7 @@ import (
 const discoveryScript = `set -eu
 uid=$(id -u)
 sep='|'
-for root in "${TMUX_TMPDIR:-/tmp}/tmux-$uid" "/tmp/tmux-$uid"; do find "$root" -maxdepth 2 -type s -print 2>/dev/null | while IFS= read -r sock; do [ -n "$sock" ] || continue; tmux -S "$sock" has-session 2>/dev/null || continue; printf 'SOCKET\t%s\n' "$sock"; tmux -S "$sock" list-panes -a -F "PANE${sep}#{session_id}${sep}#{session_name}${sep}#{window_id}${sep}#{window_name}${sep}#{pane_id}${sep}#{pane_pid}${sep}#{pane_current_command}" 2>/dev/null || true; done; done
+for root in "${TMUX_TMPDIR:-/tmp}/tmux-$uid" "/tmp/tmux-$uid"; do find "$root" -maxdepth 2 -type s -print 2>/dev/null | while IFS= read -r sock; do [ -n "$sock" ] || continue; tmux -S "$sock" has-session 2>/dev/null || continue; printf 'SOCKET\t%s\n' "$sock"; tmux -S "$sock" list-panes -a -F "PANE${sep}#{session_id}${sep}#{session_name}${sep}#{window_id}${sep}#{window_name}${sep}#{pane_id}${sep}#{pane_pid}${sep}#{pane_current_command}${sep}#{@loom_color}${sep}#{@loom_tag}" 2>/dev/null || true; done; done
 ps -eo pid=,ppid=,comm= 2>/dev/null | awk '{print "PROC\t"$1"\t"$2"\t"$3}'
 `
 
@@ -20,7 +21,12 @@ type CommandRunner interface {
 	Run(ctx context.Context, site Site, remoteCommand string) ([]byte, error)
 }
 
-type SSHRunner struct{ Binary string }
+type SSHRunner struct {
+	Binary string
+	// ControlDir enables SSH connection sharing (ControlMaster) with control
+	// sockets in this directory, so frequent polls reuse one connection.
+	ControlDir string
+}
 
 func (r SSHRunner) Run(ctx context.Context, site Site, remoteCommand string) ([]byte, error) {
 	bin := r.Binary
@@ -28,6 +34,9 @@ func (r SSHRunner) Run(ctx context.Context, site Site, remoteCommand string) ([]
 		bin = "ssh"
 	}
 	args := []string{"-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=2", "-o", "StrictHostKeyChecking=yes"}
+	if r.ControlDir != "" {
+		args = append(args, "-o", "ControlMaster=auto", "-o", "ControlPath="+filepath.Join(r.ControlDir, "cm-%C"), "-o", "ControlPersist=60")
+	}
 	if site.Port != 22 {
 		args = append(args, "-p", strconv.Itoa(site.Port))
 	}
@@ -64,6 +73,8 @@ type Pane struct {
 	PanePID        int       `json:"pane_pid"`
 	CurrentCommand string    `json:"current_command"`
 	Agent          string    `json:"agent,omitempty"`
+	Color          string    `json:"color,omitempty"`
+	Tag            string    `json:"tag,omitempty"`
 	ObservedAt     time.Time `json:"observed_at"`
 }
 
@@ -91,8 +102,12 @@ func parseDiscovery(output string) (Discovery, error) {
 			continue
 		}
 		if strings.HasPrefix(line, "PANE|") {
-			fields := strings.Split(line, "|")
-			if len(fields) != 8 {
+			// The tag is user text and comes last so it may contain the separator.
+			fields := strings.SplitN(line, "|", 10)
+			if len(fields) == 8 {
+				fields = append(fields, "", "")
+			}
+			if len(fields) != 10 {
 				return Discovery{}, fmt.Errorf("invalid pane record with %d fields", len(fields))
 			}
 			pid, err := strconv.Atoi(fields[6])
@@ -104,7 +119,7 @@ func parseDiscovery(output string) (Discovery, error) {
 				continue
 			}
 			seenPanes[paneKey] = true
-			d.Panes = append(d.Panes, Pane{Socket: currentSocket, SessionID: fields[1], SessionName: fields[2], WindowID: fields[3], WindowName: fields[4], PaneID: fields[5], PanePID: pid, CurrentCommand: fields[7], Agent: recognizedAgent(fields[7]), ObservedAt: time.Now().UTC()})
+			d.Panes = append(d.Panes, Pane{Socket: currentSocket, SessionID: fields[1], SessionName: fields[2], WindowID: fields[3], WindowName: fields[4], PaneID: fields[5], PanePID: pid, CurrentCommand: fields[7], Agent: recognizedAgent(fields[7]), Color: validColorOrEmpty(fields[8]), Tag: fields[9], ObservedAt: time.Now().UTC()})
 			continue
 		}
 		fields := strings.Split(line, "\t")

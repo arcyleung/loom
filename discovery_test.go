@@ -25,3 +25,19 @@ func TestShellQuote(t *testing.T) {
 		t.Fatalf("shellQuote() = %q, want %q", got, want)
 	}
 }
+
+func TestParseDiscoveryPaneTags(t *testing.T) {
+	output := "SOCKET\t/tmp/tmux-0/default\n" +
+		"PANE|$0|work|@0|main|%0|100|claude|#22c55e|auth | refactor\n" +
+		"PANE|$0|work|@0|main|%1|101|codex|bogus|\n"
+	d, err := parseDiscovery(output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := d.Panes[0]; got.Tag != "auth | refactor" || got.Color != "#22c55e" {
+		t.Fatalf("tag not parsed: %#v", got)
+	}
+	if got := d.Panes[1]; got.Tag != "" || got.Color != "" {
+		t.Fatalf("invalid color should be dropped: %#v", got)
+	}
+}

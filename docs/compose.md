@@ -1,8 +1,8 @@
 # Docker Compose deployment
 
-Compose starts the Loom backend and a self-hosted diagrams.net instance
-together. The backend listens on port `4567`; diagrams.net listens on port
-`8080` for the Notes workspace.
+Compose starts the Loom backend, which listens on port `4567`. The Notes
+workspace is a Mind Elixir mind map served by Loom itself, so no separate
+diagram service is needed.
 
 ## Start
 
@@ -28,11 +28,34 @@ docker compose up --build
 ```
 
 The CA is mounted only as a BuildKit secret and is not copied into the final
-image. On hosts without a private proxy CA, omit `LOOM_CA_CERT`.
+image. On hosts without a private proxy CA, omit `LOOM_CA_CERT`. If the proxy
+re-signs traffic with more than one CA (for example a corporate CA plus a
+"Squid SSL Bump" CA), put all of them in that one file.
+
+## Notes chat (Codex)
+
+The image bundles the Codex CLI (pinned in the `Dockerfile` by version and
+checksum), which the Notes chat uses to edit the mind map. At runtime Compose:
+
+- mounts the host Codex home (`LOOM_CODEX_HOME`, default `$HOME/.codex`)
+  read-write at `/root/.codex`, so the container uses the same `config.toml`
+  provider settings and `.env` as Codex on the host;
+- passes `OPENAI_API_KEY` from the environment running `docker compose`;
+- mounts the host trust store (`LOOM_CA_BUNDLE`, default
+  `/etc/ssl/certs/ca-certificates.crt`) so HTTPS through an intercepting proxy
+  is trusted;
+- uses host networking, so a proxy that Codex reaches at `127.0.0.1` (such as
+  a local cntlm) works the same inside the container. Loom therefore listens
+  directly on host port `4567`.
+
+If Codex is unavailable the chat falls back to simple local commands and shows
+the Codex error under the reply.
 
 Open `http://<loom-host>:4567/login` and enter `LOOM_TOKEN` from `.env`.
-Open the Notes tab after login; its embedded editor uses the Compose-published
-diagrams.net service at port `8080`.
+Open the Notes tab after login. The map is saved in browser local storage and
+merged with the live site and agent tree when the tab opens or **sync** is
+pressed; notes attached to a session that disappears are kept and marked
+`offline`. Press Ctrl+F in the Notes tab to search topics, notes and tags.
 
 Stop the services with `Ctrl-C`, or run `docker compose down` from another
 shell. The Compose file does not copy `.env` or SSH keys into the image.

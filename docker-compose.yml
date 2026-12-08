@@ -8,21 +8,22 @@ services:
         NO_PROXY: "${NO_PROXY:-}"
       secrets:
         - proxy_ca
-    ports:
-      - "4567:4567"
+    # Host networking lets the Codex CLI reach the same proxy as on the host
+    # (e.g. a local cntlm on 127.0.0.1:3128 set in ~/.codex/.env). Loom listens
+    # directly on host port 4567.
+    network_mode: host
     environment:
       LOOM_TOKEN: "${LOOM_TOKEN:-}"
+      # Notes chat runs the Codex CLI; it reads its provider config from the
+      # mounted Codex home and the API key from the environment.
+      OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
+      SSL_CERT_FILE: /etc/ssl/certs/ca-certificates.crt
     volumes:
       - "./hosts.yaml:/app/hosts.yaml:ro"
       - "${LOOM_SSH_DIR:-${HOME}/.ssh}:/root/.ssh:ro"
-    restart: unless-stopped
-    depends_on:
-      - diagrams
-
-  diagrams:
-    image: jgraph/drawio:latest
-    ports:
-      - "8080:8080"
+      - "${LOOM_CODEX_HOME:-${HOME}/.codex}:/root/.codex"
+      # Host trust store, so HTTPS through an intercepting proxy is trusted at runtime.
+      - "${LOOM_CA_BUNDLE:-/etc/ssl/certs/ca-certificates.crt}:/etc/ssl/certs/ca-certificates.crt:ro"
     restart: unless-stopped
 
 secrets:

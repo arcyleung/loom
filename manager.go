@@ -30,6 +30,8 @@ type SiteState struct {
 	LastError time.Time  `json:"last_error,omitempty"`
 	Discovery Discovery  `json:"-"`
 	Forwards  []*Forward `json:"-"`
+	// Activity is keyed by activityKey(socket, paneID) for agent panes.
+	Activity map[string]PaneActivity `json:"-"`
 }
 
 type Forward struct {
@@ -50,6 +52,7 @@ type Manager struct {
 	disableFwd   bool
 	states       map[string]*SiteState
 	forwards     map[string]*Forward
+	activityBusy map[string]bool
 	ctx          context.Context
 	cancel       context.CancelFunc
 	wg           sync.WaitGroup
@@ -58,10 +61,6 @@ type Manager struct {
 func NewManager(cfg Config, opts ManagerOptions) (*Manager, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
-	}
-	runner := opts.Runner
-	if runner == nil {
-		runner = SSHRunner{}
 	}
 	runtimeDir := opts.RuntimeDir
 	if runtimeDir == "" {
@@ -74,11 +73,15 @@ func NewManager(cfg Config, opts ManagerOptions) (*Manager, error) {
 	if err := os.MkdirAll(runtimeDir, 0700); err != nil {
 		return nil, fmt.Errorf("create runtime dir: %w", err)
 	}
+	runner := opts.Runner
+	if runner == nil {
+		runner = SSHRunner{ControlDir: runtimeDir}
+	}
 	interval := opts.ScanInterval
 	if interval <= 0 {
 		interval = 10 * time.Second
 	}
-	m := &Manager{cfg: cfg, runner: runner, runtimeDir: runtimeDir, scanInterval: interval, disableFwd: opts.DisableFwd, states: make(map[string]*SiteState), forwards: make(map[string]*Forward)}
+	m := &Manager{cfg: cfg, runner: runner, runtimeDir: runtimeDir, scanInterval: interval, disableFwd: opts.DisableFwd, states: make(map[string]*SiteState), forwards: make(map[string]*Forward), activityBusy: make(map[string]bool)}
 	for _, site := range cfg.Sites {
 		m.states[site.ID] = &SiteState{Site: site, Status: "disconnected"}
 	}
@@ -99,6 +102,20 @@ func (m *Manager) Start(parent context.Context) {
 				return
 			case <-t.C:
 				m.RefreshAll(m.ctx)
+			}
+		}
+	}()
+	m.wg.Add(1)
+	go func() {
+		defer m.wg.Done()
+		t := time.NewTicker(activityInterval)
+		defer t.Stop()
+		for {
+			select {
+			case <-m.ctx.Done():
+				return
+			case <-t.C:
+				m.PollActivityAll(m.ctx)
 			}
 		}
 	}()
@@ -167,6 +184,10 @@ func (m *Manager) Snapshot() []SiteState {
 		copyState := *state
 		copyState.Discovery.Sockets = append([]string(nil), state.Discovery.Sockets...)
 		copyState.Discovery.Panes = append([]Pane(nil), state.Discovery.Panes...)
+		copyState.Activity = make(map[string]PaneActivity, len(state.Activity))
+		for k, v := range state.Activity {
+			copyState.Activity[k] = v
+		}
 		copyState.Forwards = nil
 		for _, f := range state.Forwards {
 			copyForward := *f
@@ -389,3 +410,91 @@ func allowedAgent(command string) bool {
 }
 
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'" }
+
+// TagRequest assigns a reminder tag and color to an agent pane.
+type TagRequest struct {
+	SocketID string `json:"socket_id"`
+	PaneID   string `json:"pane_id"`
+	Tag      string `json:"tag"`
+	Color    string `json:"color"`
+}
+
+const maxTagLength = 64
+
+const restoreTitleHook = "select-pane -T '#{@loom_tag}'"
+
+var (
+	colorPattern  = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
+	paneIDPattern = regexp.MustCompile(`^%[0-9]+$`)
+)
+
+func validColorOrEmpty(color string) string {
+	if colorPattern.MatchString(color) {
+		return strings.ToLower(color)
+	}
+	return ""
+}
+
+// SetPaneTag stores the tag and color as pane user options (@loom_tag,
+// @loom_color) and mirrors the tag into the pane title with select-pane -T.
+// While a tag is set, a pane-title-changed hook restores the title so agents
+// that emit terminal-title escapes do not overwrite it.
+func (m *Manager) SetPaneTag(ctx context.Context, siteID string, req TagRequest) error {
+	req.Tag = strings.TrimSpace(req.Tag)
+	if len([]rune(req.Tag)) > maxTagLength {
+		return fmt.Errorf("tag must be at most %d characters", maxTagLength)
+	}
+	if strings.IndexFunc(req.Tag, func(r rune) bool { return r < 0x20 || r == 0x7f }) >= 0 {
+		return fmt.Errorf("tag must not contain control characters")
+	}
+	if req.Color != "" && !colorPattern.MatchString(req.Color) {
+		return fmt.Errorf("color must be #rrggbb")
+	}
+	if !paneIDPattern.MatchString(req.PaneID) {
+		return fmt.Errorf("invalid pane_id")
+	}
+	m.mu.RLock()
+	state, ok := m.states[siteID]
+	if !ok {
+		m.mu.RUnlock()
+		return fmt.Errorf("unknown site")
+	}
+	socket := ""
+	for _, pane := range state.Discovery.Panes {
+		if pane.PaneID == req.PaneID && pane.Agent != "" && socketID(siteID, pane.Socket) == req.SocketID {
+			socket = pane.Socket
+			break
+		}
+	}
+	site := state.Site
+	m.mu.RUnlock()
+	if socket == "" {
+		return fmt.Errorf("unknown pane")
+	}
+	tmux := "tmux -S " + shellQuote(socket) + " "
+	target := " -t " + shellQuote(req.PaneID) + " "
+	option := func(name, value string) string {
+		if value == "" {
+			return tmux + "set-option -p -u" + target + name
+		}
+		return tmux + "set-option -p" + target + name + " " + shellQuote(value)
+	}
+	cmds := []string{
+		option("@loom_tag", req.Tag),
+		option("@loom_color", strings.ToLower(req.Color)),
+		// select-pane -T expands formats; double '#' so tags such as "#(cmd)"
+		// stay literal text instead of running a shell command.
+		tmux + "select-pane" + target + "-T " + shellQuote(strings.ReplaceAll(req.Tag, "#", "##")),
+	}
+	if req.Tag != "" {
+		// #{@loom_tag} is expanded once, at hook time, without re-expanding the
+		// tag text. Re-setting an unchanged title does not fire the hook again.
+		cmds = append(cmds, tmux+"set-hook -p"+target+"pane-title-changed "+shellQuote(restoreTitleHook))
+	} else {
+		cmds = append(cmds, tmux+"set-hook -p -u"+target+"pane-title-changed")
+	}
+	if _, err := m.runner.Run(ctx, site, strings.Join(cmds, " && ")); err != nil {
+		return err
+	}
+	return m.RefreshSite(ctx, siteID)
+}
