@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/creack/pty"
@@ -23,7 +24,7 @@ type Server struct {
 	Manager *Manager
 	Token   string
 	Log     *slog.Logger
-	Active  map[string]bool
+	Active  map[string]*terminalClient
 	Mu      sync.Mutex
 }
 
@@ -39,7 +40,7 @@ func NewServer(manager *Manager, logger *slog.Logger) (*Server, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Server{Manager: manager, Token: token, Log: logger, Active: map[string]bool{}}, nil
+	return &Server{Manager: manager, Token: token, Log: logger, Active: map[string]*terminalClient{}}, nil
 }
 
 func (s *Server) Handler() http.Handler {
@@ -49,6 +50,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/logout", s.logout)
 	mux.HandleFunc("/api/v1/sites", s.sites)
 	mux.HandleFunc("/api/v1/sites/", s.siteAction)
+	mux.HandleFunc("/api/v1/activity", s.activity)
 	mux.HandleFunc("/api/v1/notes", s.notes)
 	mux.HandleFunc("/api/v1/notes/chat", s.notesChat)
 	mux.HandleFunc("/api/v1/terminal", s.terminal)
@@ -160,11 +162,14 @@ type socketView struct {
 }
 
 type sessionView struct {
-	ID      string       `json:"id"`
-	Name    string       `json:"name"`
-	Agent   string       `json:"agent,omitempty"`
-	PaneID  string       `json:"pane_id"`
-	Windows []windowView `json:"windows"`
+	ID       string       `json:"id"`
+	Name     string       `json:"name"`
+	Agent    string       `json:"agent,omitempty"`
+	PaneID   string       `json:"pane_id"`
+	Tag      string       `json:"tag,omitempty"`
+	Color    string       `json:"color,omitempty"`
+	Activity string       `json:"activity,omitempty"`
+	Windows  []windowView `json:"windows"`
 }
 
 type windowView struct {
@@ -179,6 +184,9 @@ type paneView struct {
 	PID            int    `json:"pid"`
 	CurrentCommand string `json:"current_command"`
 	Agent          string `json:"agent,omitempty"`
+	Tag            string `json:"tag,omitempty"`
+	Color          string `json:"color,omitempty"`
+	Activity       string `json:"activity,omitempty"`
 }
 
 func (s *Server) sites(w http.ResponseWriter, r *http.Request) {
@@ -211,7 +219,7 @@ func buildSiteView(state SiteState) siteView {
 			}
 			idx, ok := seen[pane.SessionID]
 			if !ok {
-				sv.Sessions = append(sv.Sessions, sessionView{ID: targetID(state.Site.ID, remote, pane.SessionID), Name: pane.SessionName, Agent: pane.Agent, PaneID: pane.PaneID, Windows: []windowView{}})
+				sv.Sessions = append(sv.Sessions, sessionView{ID: targetID(state.Site.ID, remote, pane.SessionID), Name: pane.SessionName, Agent: pane.Agent, PaneID: pane.PaneID, Tag: pane.Tag, Color: pane.Color, Windows: []windowView{}})
 				idx = len(sv.Sessions) - 1
 				seen[pane.SessionID] = idx
 			} else if sv.Sessions[idx].Agent == "" && pane.Agent != "" {
@@ -228,7 +236,8 @@ func buildSiteView(state SiteState) siteView {
 				session.Windows = append(session.Windows, windowView{ID: pane.WindowID, Name: pane.WindowName})
 				winIdx = len(session.Windows) - 1
 			}
-			session.Windows[winIdx].Panes = append(session.Windows[winIdx].Panes, paneView{ID: pane.PaneID, WindowID: pane.WindowID, PID: pane.PanePID, CurrentCommand: pane.CurrentCommand, Agent: pane.Agent})
+			session.Windows[winIdx].Panes = append(session.Windows[winIdx].Panes, paneView{ID: pane.PaneID, WindowID: pane.WindowID, PID: pane.PanePID, CurrentCommand: pane.CurrentCommand, Agent: pane.Agent, Tag: pane.Tag, Color: pane.Color, Activity: state.Activity[activityKey(remote, pane.PaneID)].State})
+			session.Activity = mergeActivity(session.Activity, state.Activity[activityKey(remote, pane.PaneID)].State)
 		}
 		v.Sockets = append(v.Sockets, sv)
 	}
@@ -261,6 +270,23 @@ func (s *Server) siteAction(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"status": "refreshed"})
 		return
 	}
+	if action == "tags" && r.Method == http.MethodPost {
+		var req TagRequest
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_json"})
+			return
+		}
+		if err := s.Manager.SetPaneTag(r.Context(), siteID, req); err != nil {
+			status := http.StatusBadRequest
+			if strings.Contains(err.Error(), "ssh ") {
+				status = http.StatusBadGateway
+			}
+			writeJSON(w, status, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"status": "tagged", "pane_id": req.PaneID})
+		return
+	}
 	if action == "agents" && r.Method == http.MethodPost {
 		var req SpawnRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -282,28 +308,39 @@ func (s *Server) siteAction(w http.ResponseWriter, r *http.Request) {
 }
 
 type notesChatRequest struct {
-	Message string `json:"message"`
-	XML     string `json:"xml,omitempty"`
+	Message string         `json:"message"`
+	Data    map[string]any `json:"data,omitempty"`
 }
 
 type notesChatResponse struct {
-	Schema   string `json:"schema"`
-	Reply    string `json:"reply"`
-	XML      string `json:"xml"`
-	Provider string `json:"provider"`
+	Schema   string         `json:"schema"`
+	Reply    string         `json:"reply"`
+	Data     map[string]any `json:"data"`
+	Provider string         `json:"provider"`
 }
 
+const maxNotesBody = 2 << 20
+
+// notes returns the mind map for the Notes tab. GET builds a fresh map from
+// the live tree; POST {"data": savedMap} merges the live tree into a saved map.
 func (s *Server) notes(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
+	var saved map[string]any
+	switch r.Method {
+	case http.MethodGet:
+	case http.MethodPost:
+		var req struct {
+			Data map[string]any `json:"data"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxNotesBody)).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_json"})
+			return
+		}
+		saved = req.Data
+	default:
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
-	states := s.Manager.Snapshot()
-	sites := make([]siteView, 0, len(states))
-	for _, state := range states {
-		sites = append(sites, buildSiteView(state))
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"schema": "loom.v1", "xml": notesDiagramXML(states), "sites": sites})
+	writeJSON(w, http.StatusOK, map[string]any{"schema": "loom.v2", "data": mergeNotes(saved, s.Manager.Snapshot())})
 }
 
 func (s *Server) notesChat(w http.ResponseWriter, r *http.Request) {
@@ -311,24 +348,22 @@ func (s *Server) notesChat(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 128<<10)
 	var req notesChatRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Message) == "" {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxNotesBody)).Decode(&req); err != nil || strings.TrimSpace(req.Message) == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "message_required"})
 		return
 	}
-	xml := req.XML
-	if !strings.Contains(xml, "<mxGraphModel") {
-		xml = notesDiagramXML(s.Manager.Snapshot())
-	}
+	data := mergeNotes(req.Data, s.Manager.Snapshot())
 	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 	defer cancel()
-	reply, updated, provider, err := runCodexNotes(ctx, req.Message, xml, s.Manager.Snapshot())
+	reply, updated, provider, err := runCodexNotes(ctx, req.Message, data)
 	if err != nil {
-		reply, updated = fallbackNotes(req.Message, xml, s.Manager.Snapshot())
+		s.Log.Warn("notes chat: codex unavailable, using local fallback", "error", err)
+		reply, updated = fallbackNotes(req.Message, data)
+		reply += "\n\nCodex error: " + truncateRunes(err.Error(), 300)
 		provider = "local-fallback"
 	}
-	writeJSON(w, http.StatusOK, notesChatResponse{Schema: "loom.v1", Reply: reply, XML: updated, Provider: provider})
+	writeJSON(w, http.StatusOK, notesChatResponse{Schema: "loom.v2", Reply: reply, Data: updated, Provider: provider})
 }
 
 func (s *Server) terminal(w http.ResponseWriter, r *http.Request) {
@@ -348,29 +383,15 @@ func (s *Server) terminal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := siteID + "\x00" + socketRef + "\x00" + attachTarget
-	s.Mu.Lock()
-	writer := !s.Active[key]
-	if writer {
-		s.Active[key] = true
-	}
-	s.Mu.Unlock()
-	defer func() {
-		if !writer {
-			return
-		}
-		s.Mu.Lock()
-		delete(s.Active, key)
-		s.Mu.Unlock()
-	}()
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }, ReadBufferSize: 4096, WriteBufferSize: 4096}
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
 	}
 	defer conn.Close()
-	if !writer {
-		_ = conn.WriteJSON(map[string]any{"type": "state", "state": "readonly"})
-	}
+	client := &terminalClient{conn: conn}
+	s.claimWriter(key, client)
+	defer s.releaseWriter(key, client)
 	// A tmux Unix socket relies on same-user peer credentials.  An SSH
 	// stream-local forward carries the byte stream but cannot preserve those
 	// credentials, so some tmux servers reject a client through the forwarded
@@ -414,11 +435,11 @@ func (s *Server) terminal(w http.ResponseWriter, r *http.Request) {
 		for {
 			n, readErr := ptmx.Read(buf)
 			if n > 0 {
-				_ = conn.WriteMessage(websocket.BinaryMessage, append([]byte(nil), buf[:n]...))
+				_ = client.send(websocket.BinaryMessage, append([]byte(nil), buf[:n]...))
 			}
 			if readErr != nil {
 				s.Log.Info("terminal PTY ended", "site", site.ID, "session", sessionName, "target", attachTarget, "error", readErr)
-				_ = conn.WriteJSON(map[string]any{"type": "state", "state": "closed"})
+				_ = client.sendJSON(map[string]any{"type": "state", "state": "closed"})
 				_ = conn.Close()
 				return
 			}
@@ -443,7 +464,7 @@ func (s *Server) terminal(w http.ResponseWriter, r *http.Request) {
 		}
 		switch msg.Type {
 		case "input":
-			if writer {
+			if client.writer.Load() {
 				_, _ = ptmx.Write([]byte(msg.Data))
 			}
 		case "resize":
@@ -453,7 +474,7 @@ func (s *Server) terminal(w http.ResponseWriter, r *http.Request) {
 		case "close":
 			return
 		case "ping":
-			_ = conn.WriteJSON(map[string]any{"type": "pong"})
+			_ = client.sendJSON(map[string]any{"type": "pong"})
 		}
 	}
 }
@@ -471,4 +492,91 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(value)
+}
+
+func truncateRunes(s string, n int) string {
+	if r := []rune(s); len(r) > n {
+		return string(r[:n]) + "…"
+	}
+	return s
+}
+
+// mergeActivity aggregates pane states into a session state: any working pane
+// makes the session working.
+func mergeActivity(current, pane string) string {
+	if current == ActivityWorking || pane == ActivityWorking {
+		return ActivityWorking
+	}
+	if current == ActivityIdle || pane == ActivityIdle {
+		return ActivityIdle
+	}
+	return ""
+}
+
+// activity returns agent pane activity keyed by "siteID|socketID|paneID", the
+// same identifiers the browser gets from /api/v1/sites.
+func (s *Server) activity(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	panes := map[string]PaneActivity{}
+	for _, state := range s.Manager.Snapshot() {
+		for _, pane := range state.Discovery.Panes {
+			if a, ok := state.Activity[activityKey(pane.Socket, pane.PaneID)]; ok {
+				panes[state.Site.ID+"|"+socketID(state.Site.ID, pane.Socket)+"|"+pane.PaneID] = a
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"schema": "loom.v1", "panes": panes})
+}
+
+// terminalClient is one browser terminal connection. Only one client per pane
+// may type; the newest connection takes control and the previous writer is
+// switched to read-only, so a stale or duplicate connection never locks a
+// user out of a pane.
+type terminalClient struct {
+	conn   *websocket.Conn
+	writer atomic.Bool
+	mu     sync.Mutex // gorilla/websocket allows one concurrent writer
+}
+
+func (c *terminalClient) send(messageType int, data []byte) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.conn == nil {
+		return nil
+	}
+	return c.conn.WriteMessage(messageType, data)
+}
+
+func (c *terminalClient) sendJSON(v any) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	return c.send(websocket.TextMessage, b)
+}
+
+func (s *Server) claimWriter(key string, c *terminalClient) {
+	s.Mu.Lock()
+	prev := s.Active[key]
+	s.Active[key] = c
+	c.writer.Store(true)
+	if prev != nil {
+		prev.writer.Store(false)
+	}
+	s.Mu.Unlock()
+	_ = c.sendJSON(map[string]any{"type": "state", "state": "writer"})
+	if prev != nil {
+		_ = prev.sendJSON(map[string]any{"type": "state", "state": "readonly"})
+	}
+}
+
+func (s *Server) releaseWriter(key string, c *terminalClient) {
+	s.Mu.Lock()
+	defer s.Mu.Unlock()
+	if s.Active[key] == c {
+		delete(s.Active, key)
+	}
 }

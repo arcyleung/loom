@@ -1,5 +1,8 @@
 # Agent Instructions
 
+## Repo Rules
+- Human authored artifacts and code are read-only by agents under `.humans`, agents are forbidden from modifying any of its contents, but are allowed to git add/push them.
+
 This project uses **bd** (beads) for issue tracking. Run `bd prime` for full workflow context.
 
 > **Architecture in one line:** Issues live in a local Dolt database

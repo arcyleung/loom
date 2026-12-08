@@ -1,0 +1,102 @@
+package loom
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+func notesStates(panes ...Pane) []SiteState {
+	return []SiteState{{
+		Site:      Site{ID: "node-a", Name: "node A"},
+		Status:    "healthy",
+		Discovery: Discovery{Sockets: []string{"/tmp/tmux-0/default"}, Panes: panes},
+	}}
+}
+
+func findNote(t *testing.T, data map[string]any, id string) map[string]any {
+	t.Helper()
+	n := indexNotes(data["nodeData"].(map[string]any)).nodes[id]
+	if n == nil {
+		t.Fatalf("node %q not found in %s", id, mustJSON(data))
+	}
+	return n
+}
+
+func mustJSON(v any) string {
+	b, _ := json.Marshal(v)
+	return string(b)
+}
+
+func TestMergeNotesBuildsLiveTree(t *testing.T) {
+	sock := "/tmp/tmux-0/default"
+	data := mergeNotes(nil, notesStates(
+		Pane{Socket: sock, SessionName: "review", PaneID: "%1", Agent: "claude", Tag: "auth fix", Color: "#22c55e"},
+		Pane{Socket: sock, SessionName: "review", PaneID: "%2", Agent: "claude"},
+		Pane{Socket: sock, SessionName: "shell", PaneID: "%3"},
+	))
+	site := findNote(t, data, siteNodeID("node-a"))
+	if site["topic"] != "node A" || len(children(site)) != 1 {
+		t.Fatalf("site node wrong: %s", mustJSON(site))
+	}
+	agent := findNote(t, data, sessionNodeID("node-a", sock, "review"))
+	if agent["topic"] != "review · claude" || !strings.Contains(mustJSON(agent["tags"]), `"text":"auth fix"`) || !strings.Contains(mustJSON(agent["style"]), "#22c55e") {
+		t.Fatalf("agent node wrong: %s", mustJSON(agent))
+	}
+}
+
+func TestMergeNotesKeepsUserNotesAndMarksOffline(t *testing.T) {
+	sock := "/tmp/tmux-0/default"
+	review := sessionNodeID("node-a", sock, "review")
+	data := mergeNotes(nil, notesStates(Pane{Socket: sock, SessionName: "review", PaneID: "%1", Agent: "claude"}))
+	data, _ = applyNotesOperations(data, []notesOperation{{Op: "add_note", ParentID: review, Text: "line one\nline two"}})
+	// Round-trip through JSON like the browser's localStorage does.
+	var saved map[string]any
+	if err := json.Unmarshal([]byte(mustJSON(data)), &saved); err != nil {
+		t.Fatal(err)
+	}
+	// Users may move live nodes; the merge must not move them back.
+	root := saved["nodeData"].(map[string]any)
+	site := findNote(t, saved, siteNodeID("node-a"))
+	moved := children(site)[0]
+	site["children"] = []any{}
+	appendChild(root, moved.(map[string]any))
+
+	merged := mergeNotes(saved, notesStates(
+		Pane{Socket: sock, SessionName: "review", PaneID: "%1", Agent: "codex", Tag: "now tagged"},
+		Pane{Socket: sock, SessionName: "new", PaneID: "%4", Agent: "claude"},
+	))
+	agent := findNote(t, merged, review)
+	if agent["topic"] != "review · codex" || !strings.Contains(mustJSON(agent["tags"]), "now tagged") {
+		t.Fatalf("live fields not refreshed: %s", mustJSON(agent))
+	}
+	if idx := indexNotes(merged["nodeData"].(map[string]any)); idx.parents[review]["id"] != notesRootID {
+		t.Fatal("merge moved a user-positioned live node")
+	}
+	if kids := children(agent); len(kids) != 1 || kids[0].(map[string]any)["topic"] != "line one\nline two" {
+		t.Fatalf("user note lost: %s", mustJSON(agent))
+	}
+	findNote(t, merged, sessionNodeID("node-a", sock, "new"))
+
+	gone := mergeNotes(merged, notesStates())
+	agent = findNote(t, gone, review)
+	if agent["metadata"].(map[string]any)["live"] != false || !strings.Contains(mustJSON(agent["tags"]), "offline") || len(children(agent)) != 1 {
+		t.Fatalf("vanished session should be kept and marked offline: %s", mustJSON(agent))
+	}
+}
+
+func TestApplyNotesOperations(t *testing.T) {
+	data := mergeNotes(nil, nil)
+	data, n := applyNotesOperations(data, []notesOperation{
+		{Op: "add_note", ParentID: "missing", Text: "falls back to root"},
+		{Op: "add_note", Text: "   "},
+		{Op: "delete_everything", Text: "x"},
+	})
+	root := data["nodeData"].(map[string]any)
+	if n != 1 || len(children(root)) != 1 || children(root)[0].(map[string]any)["topic"] != "falls back to root" {
+		t.Fatalf("unexpected result (%d applied): %s", n, mustJSON(data))
+	}
+	if !strings.Contains(notesOutline(data), "falls back to root") {
+		t.Fatal("outline missing note")
+	}
+}
