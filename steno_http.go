@@ -41,7 +41,7 @@ type transcribeRequest struct {
 
 func (s *Server) transcribeNow(ctx context.Context, req transcribeRequest) (map[string]any, error) {
 	if s.Steno == nil {
-		return nil, fmt.Errorf("the stenographer is disabled on this head (LOOM_STENOGRAPHER_HOST is not set)")
+		return nil, fmt.Errorf("the stenographer is not available on this head")
 	}
 	if !strings.HasPrefix(req.AgentID, "agent-") {
 		return nil, fmt.Errorf("agent_id must be an agent id (agent-<hex>)")
@@ -89,7 +89,7 @@ func (s *Server) mcpStenoTools() []mcpTool {
 	return []mcpTool{
 		{
 			name: "steno_status", title: "Stenographer status",
-			description: "Status of Loom's stenographer (the LLM that infers contracts for finished agent turns, blind to their outcomes): state (disabled, idle, running, budget_exhausted), backend and model, cadence, tokens used today vs the daily budget, the last batch, the backlog of untranscribed finished turns per agent (with next_due), recent jobs (tokens, inserted/rejected clauses, errors) and recent errors.",
+			description: "Status of Loom's stenographer (the LLM that infers contracts for finished agent turns, blind to their outcomes): state (disabled, idle, running, budget_exhausted), the master switch and why it is disabled (switched off in the head's Settings, no host or key), last_success_at (finish time of the newest successful job, null if none), backend and model, cadence, tokens used today vs the daily budget, the last batch, the backlog of untranscribed finished turns per agent (with next_due), recent jobs (tokens, inserted/rejected clauses, errors) and recent errors.",
 			schema:      objSchema(nil, map[string]any{}),
 			handler: func(ctx context.Context, _ *mcpCall, args json.RawMessage) (any, error) {
 				if err := decodeArgs(args, &struct{}{}); err != nil {

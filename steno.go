@@ -11,10 +11,11 @@ import (
 	"log/slog"
 	"net/http"
 	"os/exec"
+	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -75,12 +76,14 @@ const (
 	stenoMaxErrors         = 20
 )
 
-// StenoOptions configures the stenographer (see the LOOM_STENOGRAPHER_*
-// variables in the spec).
+// StenoOptions configures the stenographer. The endpoint fields are the
+// initial configuration (tests, embedders); the head passes the merged
+// env/saved settings and calls Reconfigure whenever they change (see
+// settings.go).
 type StenoOptions struct {
 	Host           string
 	Key            string
-	Backend        string // codex (default) | chat
+	Backend        string // chat (default) | codex
 	Model          string
 	Websocket      bool
 	Every          time.Duration
@@ -88,6 +91,8 @@ type StenoOptions struct {
 	MaxInputTokens int
 	Concurrency    int
 	DailyTokens    int64
+	// Off starts the stenographer with its master switch off.
+	Off bool
 	// Spool is the ingest spool; transcribed ranges are discarded from it.
 	Spool  *Spool
 	Logger *slog.Logger
@@ -96,90 +101,22 @@ type StenoOptions struct {
 	CodexPath string
 	// HTTPClient is used by the chat backend.
 	HTTPClient *http.Client
-	// Tick is how often the scheduler looks for due agents (default 1m).
+	// Tick is how often the scheduler looks for due agents (default: 1m, or
+	// the interval when that is shorter).
 	Tick time.Duration
 	// Timeout bounds one backend request (default 5m).
 	Timeout time.Duration
 }
 
-// StenoOptionsFromEnv reads LOOM_STENOGRAPHER_*. ok is false when
-// LOOM_STENOGRAPHER_HOST is unset (the stenographer is disabled).
-func StenoOptionsFromEnv(getenv func(string) string) (opts StenoOptions, ok bool, err error) {
-	opts.Host = strings.TrimSpace(getenv("LOOM_STENOGRAPHER_HOST"))
-	if opts.Host == "" {
-		return opts, false, nil
-	}
-	opts.Key = strings.TrimSpace(getenv("LOOM_STENOGRAPHER_KEY"))
-	opts.Backend = strings.ToLower(strings.TrimSpace(getenv("LOOM_STENOGRAPHER_BACKEND")))
-	if opts.Backend == "" {
-		opts.Backend = "codex"
-	}
-	if opts.Backend != "codex" && opts.Backend != "chat" {
-		return opts, false, fmt.Errorf("LOOM_STENOGRAPHER_BACKEND must be codex or chat")
-	}
-	opts.Model = strings.TrimSpace(getenv("LOOM_STENOGRAPHER_MODEL"))
-	opts.Websocket = true
-	if v := strings.TrimSpace(getenv("LOOM_STENOGRAPHER_WEBSOCKET")); v != "" {
-		b, perr := strconv.ParseBool(v)
-		if perr != nil {
-			return opts, false, fmt.Errorf("LOOM_STENOGRAPHER_WEBSOCKET must be true or false")
-		}
-		opts.Websocket = b
-	}
-	dur := func(name string, dst *time.Duration) error {
-		if v := strings.TrimSpace(getenv(name)); v != "" {
-			d, perr := time.ParseDuration(v)
-			if perr != nil || d <= 0 {
-				return fmt.Errorf("%s must be a positive duration such as 1h", name)
-			}
-			*dst = d
-		}
-		return nil
-	}
-	num := func(name string, dst *int64) error {
-		if v := strings.TrimSpace(getenv(name)); v != "" {
-			n, perr := strconv.ParseInt(strings.ReplaceAll(v, "_", ""), 10, 64)
-			if perr != nil || n < 0 {
-				return fmt.Errorf("%s must be a non-negative integer", name)
-			}
-			*dst = n
-		}
-		return nil
-	}
-	var steps, maxIn, conc int64
-	if err := errors.Join(dur("LOOM_STENOGRAPHER_EVERY", &opts.Every), num("LOOM_STENOGRAPHER_EVERY_STEPS", &steps),
-		num("LOOM_STENOGRAPHER_MAX_INPUT_TOKENS", &maxIn), num("LOOM_STENOGRAPHER_CONCURRENCY", &conc),
-		num("LOOM_STENOGRAPHER_DAILY_TOKENS", &opts.DailyTokens)); err != nil {
-		return opts, false, err
-	}
-	opts.EverySteps, opts.MaxInputTokens, opts.Concurrency = int(steps), int(maxIn), int(conc)
-	return opts, true, nil
+// config is the initial runtime configuration in opts.
+func (o StenoOptions) config() StenoConfig {
+	return StenoConfig{Enabled: !o.Off, Host: o.Host, Key: o.Key, Backend: o.Backend, Model: o.Model, Websocket: o.Websocket,
+		Every: o.Every, EverySteps: o.EverySteps, MaxInputTokens: o.MaxInputTokens, Concurrency: o.Concurrency, DailyTokens: o.DailyTokens}
 }
 
 func (o *StenoOptions) defaults() {
-	if o.Backend == "" {
-		o.Backend = "codex"
-	}
-	if o.Model == "" {
-		o.Model = "gpt-6-sol"
-	}
-	if o.Every <= 0 {
-		o.Every = time.Hour
-	}
-	if o.MaxInputTokens <= 0 {
-		o.MaxInputTokens = 24000
-	}
-	if o.Concurrency <= 0 {
-		o.Concurrency = 2
-	}
-	if o.DailyTokens <= 0 {
-		o.DailyTokens = 2_000_000
-	}
 	if o.Logger == nil {
 		o.Logger = slog.Default()
-	}
-	if o.Tick <= 0 {
-		o.Tick = min(time.Minute, o.Every)
 	}
 	if o.Timeout <= 0 {
 		o.Timeout = 5 * time.Minute
@@ -251,8 +188,14 @@ type StenoError struct {
 
 // StenoStatus is GET /api/v1/steno/status and the steno_status tool.
 type StenoStatus struct {
-	Enabled        bool           `json:"enabled"`
-	State          string         `json:"state"` // disabled | idle | running | budget_exhausted
+	// Enabled: the switch is on and the endpoint is usable, so passes run.
+	Enabled bool   `json:"enabled"`
+	State   string `json:"state"` // disabled | idle | running | budget_exhausted
+	// Switch is the master switch (Settings); DisabledReason says why
+	// passes do not run (switched off, no host or key, no codex).
+	Switch         bool           `json:"switch"`
+	DisabledReason string         `json:"disabled_reason,omitempty"`
+	LastSuccessAt  *time.Time     `json:"last_success_at"`
 	Backend        string         `json:"backend,omitempty"`
 	Model          string         `json:"model,omitempty"`
 	Every          string         `json:"every,omitempty"`
@@ -286,61 +229,128 @@ type stenoReply struct {
 	TokensIn, TokensOut, TokensUsed int64
 }
 
-// Stenographer schedules and runs transcription jobs.
+// Stenographer schedules and runs transcription jobs. Its configuration is
+// an immutable runtime snapshot swapped atomically by Reconfigure; each pass
+// (and each request window) reads the current one, so settings changes take
+// effect without a restart.
 type Stenographer struct {
-	log     *EventLog
-	opts    StenoOptions
-	backend stenoBackend
-	sem     chan struct{}
-	started time.Time
+	log  *EventLog
+	opts StenoOptions
+	rt   atomic.Pointer[stenoRuntime]
+	wake chan struct{}
 
 	mu        sync.Mutex
+	started   time.Time // schedule origin: start, or when passes last resumed
 	busy      map[string]bool
 	lastRun   map[string]time.Time
 	lastBatch *StenoBatch
 	errs      []StenoError
 	budgetHit time.Time // UTC day the budget was found exhausted
+	secrets   []string  // every key and host configured, for redaction
 	wg        sync.WaitGroup
 }
 
-// NewStenographer builds a stenographer; the backend must be usable (the
-// codex backend needs a codex executable).
+// stenoRuntime is one configuration snapshot.
+type stenoRuntime struct {
+	cfg     StenoConfig
+	backend stenoBackend // nil when not usable
+	reason  string       // why passes do not run ("" when active)
+	sem     chan struct{}
+}
+
+func (rt *stenoRuntime) active() bool { return rt != nil && rt.backend != nil && rt.reason == "" }
+
+// NewStenographer builds a stenographer from opts' initial configuration.
+// An unusable configuration (switch off, no host or key, no codex
+// executable) is not an error: the stenographer stays disabled, says why in
+// its status, and starts working once Reconfigure makes it usable.
 func NewStenographer(l *EventLog, opts StenoOptions) (*Stenographer, error) {
+	if l == nil {
+		return nil, fmt.Errorf("the stenographer needs the event log")
+	}
 	opts.defaults()
-	if opts.Host == "" {
-		return nil, fmt.Errorf("LOOM_STENOGRAPHER_HOST is not set")
-	}
-	s := &Stenographer{log: l, opts: opts, sem: make(chan struct{}, opts.Concurrency), started: time.Now().UTC(), busy: map[string]bool{}, lastRun: map[string]time.Time{}}
-	switch opts.Backend {
-	case "codex":
-		path := opts.CodexPath
-		if path == "" {
-			p, err := lookPath("codex")
-			if err != nil {
-				return nil, fmt.Errorf("codex backend: codex executable not found on PATH")
-			}
-			path = p
-		}
-		s.backend = &codexBackend{path: path, host: opts.Host, key: opts.Key, model: opts.Model, websocket: opts.Websocket}
-	case "chat":
-		s.backend = &chatBackend{host: opts.Host, key: opts.Key, model: opts.Model, client: opts.HTTPClient}
-	default:
-		return nil, fmt.Errorf("unknown stenographer backend %q", opts.Backend)
-	}
+	s := &Stenographer{log: l, opts: opts, wake: make(chan struct{}, 1), started: time.Now().UTC(), busy: map[string]bool{}, lastRun: map[string]time.Time{}}
+	s.Reconfigure(opts.config())
 	return s, nil
 }
 
-// Start runs scheduler passes every tick until ctx is done.
+// Reconfigure swaps in a new configuration. In-flight requests finish with
+// the old one; the next pass (or window) uses the new one. When passes
+// resume (off -> on), the schedule restarts from now, so agents that were
+// never transcribed wait one interval instead of all firing at once.
+func (s *Stenographer) Reconfigure(cfg StenoConfig) {
+	cfg.applyDefaults()
+	rt := &stenoRuntime{cfg: cfg}
+	old := s.rt.Load()
+	if old != nil && cap(old.sem) == cfg.Concurrency {
+		rt.sem = old.sem
+	} else {
+		rt.sem = make(chan struct{}, cfg.Concurrency)
+	}
+	switch {
+	case !cfg.Enabled:
+		rt.reason = "switched off in Settings"
+	case cfg.enableBlocker() != "":
+		rt.reason = cfg.enableBlocker()
+	}
+	if rt.reason == "" {
+		switch cfg.Backend {
+		case "codex":
+			path := s.opts.CodexPath
+			if path == "" {
+				p, err := lookPath("codex")
+				if err != nil {
+					rt.reason = "codex backend: codex executable not found on PATH"
+					break
+				}
+				path = p
+			}
+			rt.backend = &codexBackend{path: path, host: cfg.Host, key: cfg.Key, model: cfg.Model, websocket: cfg.Websocket}
+		case "chat":
+			rt.backend = &chatBackend{host: cfg.Host, key: cfg.Key, model: cfg.Model, client: s.opts.HTTPClient}
+		default:
+			rt.reason = fmt.Sprintf("unknown backend %q", cfg.Backend)
+		}
+	}
+	s.mu.Lock()
+	for _, sec := range []string{cfg.Key, strings.TrimRight(cfg.Host, "/")} {
+		if sec != "" && !slices.Contains(s.secrets, sec) {
+			s.secrets = append(s.secrets, sec)
+		}
+	}
+	if old != nil && !old.active() && rt.active() {
+		s.started = time.Now().UTC()
+	}
+	s.mu.Unlock()
+	s.rt.Store(rt)
+	if old != nil {
+		s.opts.Logger.Info("stenographer reconfigured", "active", rt.active(), "reason", rt.reason, "backend", cfg.Backend, "model", cfg.Model, "every", shortDuration(cfg.Every), "every_steps", cfg.EverySteps, "daily_tokens", cfg.DailyTokens, "concurrency", cfg.Concurrency)
+	}
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
+}
+
+// Start runs scheduler passes every tick until ctx is done. The tick follows
+// the current interval (at most a minute).
 func (s *Stenographer) Start(ctx context.Context) {
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
-		t := time.NewTicker(s.opts.Tick)
-		defer t.Stop()
 		for {
+			tick := s.opts.Tick
+			if tick <= 0 {
+				tick = min(time.Minute, s.rt.Load().cfg.Every)
+			}
+			t := time.NewTimer(tick)
 			select {
 			case <-ctx.Done():
+				t.Stop()
 				return
+			case <-s.wake: // reconfigured: recompute the tick
+				t.Stop()
+				continue
 			case <-t.C:
 			}
 			if _, err := s.Pass(ctx); err != nil && ctx.Err() == nil {
@@ -449,10 +459,22 @@ func (s *Stenographer) recordError(agentID, jobID string, err error) {
 	s.mu.Unlock()
 }
 
-// redact removes the API key and endpoint from text that may be shown or
-// logged (error messages, backend output).
+// redact removes every API key and endpoint configured so far from text
+// that may be shown or logged (error messages, backend output).
 func (s *Stenographer) redact(text string) string {
-	return redactCredentials(text, s.opts.Key, s.opts.Host)
+	s.mu.Lock()
+	secrets := append([]string(nil), s.secrets...)
+	s.mu.Unlock()
+	// Longest first, so a host that contains another is replaced whole.
+	slices.SortFunc(secrets, func(a, b string) int { return len(b) - len(a) })
+	for _, sec := range secrets {
+		if strings.Contains(sec, "://") {
+			text = strings.ReplaceAll(text, sec, "<stenographer host>")
+		} else {
+			text = strings.ReplaceAll(text, sec, redacted)
+		}
+	}
+	return redactSecrets(text)
 }
 
 func redactCredentials(text, key, host string) string {
@@ -466,13 +488,13 @@ func redactCredentials(text, key, host string) string {
 }
 
 // lastRunOf is when the agent was last transcribed by the scheduler: the
-// in-memory mark, else its newest job, else the stenographer's start (so a
-// restart or first deployment does not fire every agent at once).
+// in-memory mark, else its newest job, else when passes started or last
+// resumed (so a restart, first deployment or turning the switch on does not
+// fire every never-transcribed agent at once).
 func (s *Stenographer) lastRunOf(b StenoBacklog) time.Time {
 	s.mu.Lock()
-	t, ok := s.lastRun[b.AgentID]
-	s.mu.Unlock()
-	if ok {
+	defer s.mu.Unlock()
+	if t, ok := s.lastRun[b.AgentID]; ok {
 		return t
 	}
 	if b.LastJob != nil {
@@ -481,33 +503,33 @@ func (s *Stenographer) lastRunOf(b StenoBacklog) time.Time {
 	return s.started
 }
 
-func (s *Stenographer) due(b StenoBacklog, now time.Time) bool {
+func (s *Stenographer) due(b StenoBacklog, now time.Time, cfg StenoConfig) bool {
 	if b.Turns == 0 {
 		return false
 	}
-	if s.opts.EverySteps > 0 && b.Steps >= s.opts.EverySteps {
+	if cfg.EverySteps > 0 && b.Steps >= cfg.EverySteps {
 		return true
 	}
-	return !now.Before(s.lastRunOf(b).Add(s.opts.Every))
+	return !now.Before(s.lastRunOf(b).Add(cfg.Every))
 }
 
 // budgetLeft reports whether a request of est tokens fits in today's budget.
-func (s *Stenographer) budgetLeft(ctx context.Context, est int64) (bool, error) {
+func (s *Stenographer) budgetLeft(ctx context.Context, rt *stenoRuntime, est int64) (bool, error) {
 	now := time.Now().UTC()
 	used, err := s.log.StenoTokensToday(ctx, now)
 	if err != nil {
 		return false, err
 	}
-	if s.backend.name() == "codex" {
+	if rt.backend.name() == "codex" {
 		est += codexOverheadTokens
 	}
-	if used >= s.opts.DailyTokens || used+est > s.opts.DailyTokens {
+	if used >= rt.cfg.DailyTokens || used+est > rt.cfg.DailyTokens {
 		s.mu.Lock()
 		first := !s.budgetHit.Equal(utcDay(now))
 		s.budgetHit = utcDay(now)
 		s.mu.Unlock()
 		if first {
-			s.opts.Logger.Warn("stenographer: daily token budget exhausted; waiting for the next UTC day", "used", used, "budget", s.opts.DailyTokens)
+			s.opts.Logger.Warn("stenographer: daily token budget exhausted; waiting for the next UTC day", "used", used, "budget", rt.cfg.DailyTokens)
 		}
 		return false, nil
 	}
@@ -517,6 +539,10 @@ func (s *Stenographer) budgetLeft(ctx context.Context, est int64) (bool, error) 
 // Pass transcribes every due agent (hourly, or N untranscribed steps). It
 // sends nothing when no agent has untranscribed finished turns.
 func (s *Stenographer) Pass(ctx context.Context) (*StenoBatch, error) {
+	rt := s.rt.Load()
+	if !rt.active() {
+		return nil, nil
+	}
 	backlog, err := s.log.StenoBacklog(ctx)
 	if err != nil {
 		return nil, err
@@ -527,7 +553,7 @@ func (s *Stenographer) Pass(ctx context.Context) (*StenoBatch, error) {
 		s.mu.Lock()
 		busy := s.busy[b.AgentID]
 		s.mu.Unlock()
-		if !busy && s.due(b, now) {
+		if !busy && s.due(b, now, rt.cfg) {
 			due = append(due, b)
 		}
 	}
@@ -540,6 +566,9 @@ func (s *Stenographer) Pass(ctx context.Context) (*StenoBatch, error) {
 // TranscribeNow runs a pass for one agent right away (still budget bound).
 // maxTurns > 0 limits how many of its oldest untranscribed turns are sent.
 func (s *Stenographer) TranscribeNow(ctx context.Context, agentID string, maxTurns int) (*StenoBatch, []StenoJob, error) {
+	if rt := s.rt.Load(); !rt.active() {
+		return nil, nil, fmt.Errorf("the stenographer is disabled: %s", rt.reason)
+	}
 	backlog, err := s.log.StenoBacklog(ctx)
 	if err != nil {
 		return nil, nil, err
@@ -629,18 +658,24 @@ func (s *Stenographer) transcribeAgent(ctx context.Context, b StenoBacklog, caus
 	}
 	sent := map[string]bool{}
 	for w := 0; w < stenoMaxWindowsPerPass && len(turns) > 0; w++ {
+		// Each window uses the current configuration; switching off stops
+		// the agent's remaining windows (a request in flight finishes).
+		rt := s.rt.Load()
+		if !rt.active() {
+			break
+		}
 		ctxReq, err := s.log.stenoContext(ctx, b.AgentID, b.SiteID, turns[0])
 		if err != nil {
 			s.recordError(b.AgentID, "", err)
 			res.errors++
 			return res
 		}
-		win, rest := s.window(ctxReq, turns)
+		win, rest := s.window(ctxReq, turns, rt.cfg.MaxInputTokens)
 		turns = rest
 		if len(win.turns) == 0 {
 			break
 		}
-		ok, err := s.budgetLeft(ctx, win.estTokens)
+		ok, err := s.budgetLeft(ctx, rt, win.estTokens)
 		if err != nil {
 			s.recordError(b.AgentID, "", err)
 			res.errors++
@@ -650,7 +685,7 @@ func (s *Stenographer) transcribeAgent(ctx context.Context, b StenoBacklog, caus
 			res.budget = true
 			return res
 		}
-		job, err := s.runJob(ctx, b, cause, win)
+		job, err := s.runJob(ctx, rt, b, cause, win)
 		res.jobs++
 		res.tokens += job.TokensTotal
 		if err != nil {
@@ -671,25 +706,25 @@ func (s *Stenographer) transcribeAgent(ctx context.Context, b StenoBacklog, caus
 }
 
 // runJob sends one window and commits the result.
-func (s *Stenographer) runJob(ctx context.Context, b StenoBacklog, cause string, win stenoWindow) (StenoJob, error) {
+func (s *Stenographer) runJob(ctx context.Context, rt *stenoRuntime, b StenoBacklog, cause string, win stenoWindow) (StenoJob, error) {
 	start := time.Now().UTC()
 	job := StenoJob{JobID: newJobID(), AgentID: b.AgentID, SiteID: b.SiteID, TurnFrom: win.turns[0].TurnID, TurnTo: win.turns[len(win.turns)-1].TurnID, Turns: len(win.turns), Steps: win.steps,
-		Cause: cause, Backend: s.backend.name(), Model: s.opts.Model, PromptVersion: StenoPromptVersion, Status: JobRunning, EstTokens: win.estTokens, Created: start}
+		Cause: cause, Backend: rt.backend.name(), Model: rt.cfg.Model, PromptVersion: StenoPromptVersion, Status: JobRunning, EstTokens: win.estTokens, Created: start}
 	if _, err := s.log.w.ExecContext(ctx, `INSERT INTO steno_jobs (job_id, agent_id, site_id, turn_from, turn_to, turns, steps, cause, backend, model, prompt_version, status, est_tokens, created) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		job.JobID, job.AgentID, job.SiteID, job.TurnFrom, job.TurnTo, job.Turns, job.Steps, job.Cause, job.Backend, job.Model, job.PromptVersion, job.Status, job.EstTokens, formatTS(start)); err != nil {
 		s.recordError(b.AgentID, job.JobID, err)
 		return job, err
 	}
 	select {
-	case s.sem <- struct{}{}:
+	case rt.sem <- struct{}{}:
 	case <-ctx.Done():
 		s.finishJob(job, JobError, ctx.Err())
 		return job, ctx.Err()
 	}
 	rctx, cancel := context.WithTimeout(ctx, s.opts.Timeout)
-	reply, err := s.backend.complete(rctx, win.req)
+	reply, err := rt.backend.complete(rctx, win.req)
 	cancel()
-	<-s.sem
+	<-rt.sem
 	job.LatencyMs = time.Since(start).Milliseconds()
 	job.TokensIn, job.TokensOut, job.TokensTotal = reply.TokensIn, reply.TokensOut, reply.TokensUsed
 	if job.TokensTotal == 0 {
@@ -741,8 +776,8 @@ func (s *Stenographer) commit(ctx context.Context, job *StenoJob, b StenoBacklog
 			byID[t.TurnID] = t
 		}
 	}
-	author := "stenographer:" + s.opts.Model + ":" + StenoPromptVersion
-	meta := StenoMeta{JobID: job.JobID, Backend: s.backend.name(), Model: s.opts.Model, PromptVersion: StenoPromptVersion, TranscribedAt: time.Now().UTC()}
+	author := "stenographer:" + job.Model + ":" + StenoPromptVersion
+	meta := StenoMeta{JobID: job.JobID, Backend: job.Backend, Model: job.Model, PromptVersion: StenoPromptVersion, TranscribedAt: time.Now().UTC()}
 	missing := 0
 	err := s.log.ingestTx(ctx, func(tx *sql.Tx, ins *eventInserter) error {
 		job.Inserted, job.Skipped, job.RejectedClauses = 0, 0, 0
@@ -844,9 +879,14 @@ func (s *Stenographer) Status(ctx context.Context) (StenoStatus, error) {
 		return st, err
 	}
 	now := time.Now().UTC()
-	st.Enabled, st.State = true, "idle"
-	st.Backend, st.Model, st.Every, st.EverySteps = s.backend.name(), s.opts.Model, s.opts.Every.String(), s.opts.EverySteps
-	st.MaxInputTokens, st.Concurrency, st.DailyTokens = s.opts.MaxInputTokens, s.opts.Concurrency, s.opts.DailyTokens
+	rt := s.rt.Load()
+	cfg := rt.cfg
+	st.Enabled, st.Switch, st.DisabledReason = rt.active(), cfg.Enabled, rt.reason
+	if st.Enabled {
+		st.State = "idle"
+	}
+	st.Backend, st.Model, st.Every, st.EverySteps = cfg.Backend, cfg.Model, shortDuration(cfg.Every), cfg.EverySteps
+	st.MaxInputTokens, st.Concurrency, st.DailyTokens = cfg.MaxInputTokens, cfg.Concurrency, cfg.DailyTokens
 	s.mu.Lock()
 	for a := range s.busy {
 		st.Running = append(st.Running, a)
@@ -860,11 +900,13 @@ func (s *Stenographer) Status(ctx context.Context) (StenoStatus, error) {
 	s.mu.Unlock()
 	for i := range st.Backlog {
 		b := &st.Backlog[i]
-		next := s.lastRunOf(*b).Add(s.opts.Every)
-		if s.opts.EverySteps > 0 && b.Steps >= s.opts.EverySteps {
-			next = now
+		if st.Enabled {
+			next := s.lastRunOf(*b).Add(cfg.Every)
+			if cfg.EverySteps > 0 && b.Steps >= cfg.EverySteps {
+				next = now
+			}
+			b.NextDue = &next
 		}
-		b.NextDue = &next
 		for _, a := range st.Running {
 			b.InFlight = b.InFlight || a == b.AgentID
 		}
@@ -872,7 +914,7 @@ func (s *Stenographer) Status(ctx context.Context) (StenoStatus, error) {
 	switch {
 	case len(st.Running) > 0:
 		st.State = "running"
-	case st.TokensToday >= s.opts.DailyTokens || s.budgetHitToday(now):
+	case st.Enabled && (st.TokensToday >= cfg.DailyTokens || s.budgetHitToday(now)):
 		st.State = "budget_exhausted"
 	}
 	return st, nil
@@ -899,7 +941,27 @@ func stenoStatusBase(ctx context.Context, l *EventLog) (StenoStatus, error) {
 	if st.RecentJobs, err = l.StenoJobs(ctx, "", 10); err != nil {
 		return st, err
 	}
+	if st.LastSuccessAt, err = l.StenoLastSuccess(ctx); err != nil {
+		return st, err
+	}
 	return st, nil
+}
+
+// StenoLastSuccess is the finish time of the newest successful job (nil
+// when there is none).
+func (l *EventLog) StenoLastSuccess(ctx context.Context) (*time.Time, error) {
+	var last sql.NullString
+	if err := l.r.QueryRowContext(ctx, `SELECT max(finished) FROM steno_jobs WHERE status = ? AND finished IS NOT NULL`, JobDone).Scan(&last); err != nil {
+		return nil, err
+	}
+	if !last.Valid || last.String == "" {
+		return nil, nil
+	}
+	t, err := time.Parse(tsLayout, last.String)
+	if err != nil {
+		return nil, nil
+	}
+	return &t, nil
 }
 
 // lookPath is exec.LookPath, replaceable in tests.

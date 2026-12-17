@@ -729,28 +729,30 @@ printf 'codex output\ntokens used\n12,345\n'
 	}
 }
 
-func TestStenoOptionsFromEnv(t *testing.T) {
+func TestStenoEnvFromGetenv(t *testing.T) {
 	env := map[string]string{}
 	get := func(k string) string { return env[k] }
-	if _, ok, err := StenoOptionsFromEnv(get); ok || err != nil {
-		t.Fatal("enabled without a host")
+	e, err := StenoEnvFromGetenv(get)
+	if err != nil || e.Config.Enabled || e.Config.Host != "" || len(e.Set) != 0 {
+		t.Fatalf("empty env: %+v %v", e, err)
 	}
-	env["LOOM_STENOGRAPHER_HOST"] = "https://steno.example.invalid/v1"
-	o, ok, err := StenoOptionsFromEnv(get)
-	if !ok || err != nil || o.Backend != "codex" || !o.Websocket {
-		t.Fatalf("defaults: %+v %v", o, err)
-	}
-	o.defaults()
-	if o.Model != "gpt-6-sol" || o.Every != time.Hour || o.EverySteps != 0 || o.MaxInputTokens != 24000 || o.Concurrency != 2 || o.DailyTokens != 2_000_000 {
+	o := e.Config
+	if o.Backend != "chat" || !o.Websocket || o.Model != "gpt-6-sol" || o.Every != time.Hour || o.EverySteps != 0 || o.MaxInputTokens != 24000 || o.Concurrency != 2 || o.DailyTokens != 2_000_000 {
 		t.Fatalf("defaults: %+v", o)
 	}
-	env["LOOM_STENOGRAPHER_BACKEND"], env["LOOM_STENOGRAPHER_WEBSOCKET"], env["LOOM_STENOGRAPHER_EVERY"], env["LOOM_STENOGRAPHER_EVERY_STEPS"] = "chat", "false", "30m", "40"
-	o, _, err = StenoOptionsFromEnv(get)
-	if err != nil || o.Backend != "chat" || o.Websocket || o.Every != 30*time.Minute || o.EverySteps != 40 {
-		t.Fatalf("parsed: %+v %v", o, err)
+	env["LOOM_STENOGRAPHER_HOST"] = "https://steno.example.invalid/v1"
+	env["LOOM_STENOGRAPHER_BACKEND"], env["LOOM_STENOGRAPHER_WEBSOCKET"], env["LOOM_STENOGRAPHER_EVERY"], env["LOOM_STENOGRAPHER_EVERY_STEPS"] = "codex", "false", "30m", "40"
+	e, err = StenoEnvFromGetenv(get)
+	o = e.Config
+	if err != nil || o.Enabled || o.Backend != "codex" || o.Websocket || o.Every != 30*time.Minute || o.EverySteps != 40 || !e.Set["host"] || e.Set["enabled"] {
+		t.Fatalf("parsed: %+v %v", e, err)
+	}
+	env["LOOM_STENOGRAPHER_ENABLED"] = "true"
+	if e, _ = StenoEnvFromGetenv(get); !e.Config.Enabled {
+		t.Fatal("LOOM_STENOGRAPHER_ENABLED ignored")
 	}
 	env["LOOM_STENOGRAPHER_BACKEND"] = "vllm"
-	if _, _, err := StenoOptionsFromEnv(get); err == nil {
+	if _, err := StenoEnvFromGetenv(get); err == nil {
 		t.Fatal("bad backend accepted")
 	}
 }
@@ -764,7 +766,7 @@ func TestStenoHTTPAndMCP(t *testing.T) {
 		t.Fatalf("disabled status: %d %v", code, body)
 	}
 	out := callTool(t, h, "transcribe_now", map[string]any{"agent_id": "agent-1"})
-	if out["isError"] != true || !strings.Contains(mustJSON(out), "disabled") {
+	if out["isError"] != true || !strings.Contains(mustJSON(out), "not available") {
 		t.Fatalf("transcribe_now while disabled: %s", mustJSON(out))
 	}
 	llm := newFakeLLM(t)
