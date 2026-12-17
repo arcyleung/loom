@@ -3,6 +3,8 @@ package loom
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
+	"strings"
 	"time"
 )
 
@@ -32,6 +34,51 @@ CREATE TABLE IF NOT EXISTS runs (
 );
 CREATE INDEX IF NOT EXISTS runs_agent ON runs(agent_id, started);
 CREATE INDEX IF NOT EXISTS runs_site_path ON runs(site_id, transcript_path);
+CREATE TABLE IF NOT EXISTS turns (
+  turn_id         TEXT PRIMARY KEY,
+  run_id          TEXT NOT NULL,
+  seq_start       INTEGER,
+  seq_end         INTEGER,
+  started         TEXT NOT NULL,
+  ended           TEXT,
+  prompt          TEXT NOT NULL DEFAULT '',
+  prompt_source   TEXT NOT NULL DEFAULT 'terminal',
+  outcome         TEXT NOT NULL DEFAULT 'running',
+  summary         TEXT NOT NULL DEFAULT '',
+  cwd             TEXT NOT NULL DEFAULT '',
+  git_branch      TEXT NOT NULL DEFAULT '',
+  permission_mode TEXT NOT NULL DEFAULT '',
+  transcribed_at  TEXT,
+  steno_job_id    TEXT
+);
+CREATE INDEX IF NOT EXISTS turns_run ON turns(run_id, started);
+CREATE INDEX IF NOT EXISTS turns_transcribed ON turns(transcribed_at);
+CREATE TABLE IF NOT EXISTS steps (
+  step_id     TEXT PRIMARY KEY,
+  turn_id     TEXT NOT NULL,
+  seq         INTEGER NOT NULL,
+  ts          TEXT NOT NULL,
+  tool        TEXT NOT NULL,
+  target      TEXT NOT NULL DEFAULT '',
+  input_clip  TEXT NOT NULL DEFAULT '',
+  ok          INTEGER,
+  exit_code   INTEGER,
+  duration_ms INTEGER,
+  error_clip  TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS steps_turn ON steps(turn_id);
+CREATE TABLE IF NOT EXISTS effects (
+  effect_id INTEGER PRIMARY KEY AUTOINCREMENT,
+  step_id   TEXT NOT NULL,
+  seq       INTEGER NOT NULL,
+  ts        TEXT NOT NULL,
+  kind      TEXT NOT NULL,
+  target    TEXT NOT NULL DEFAULT '',
+  basename  TEXT NOT NULL DEFAULT '',
+  detail    TEXT
+);
+CREATE INDEX IF NOT EXISTS effects_kind ON effects(kind, basename, seq);
+CREATE INDEX IF NOT EXISTS effects_target ON effects(target);
 `
 
 // Run is one transcript being (or having been) ingested.
@@ -124,4 +171,118 @@ func (l *EventLog) ingestTx(ctx context.Context, fn func(tx *sql.Tx, ins *eventI
 		return err
 	}
 	return tx.Commit()
+}
+
+func paneIDFromKey(paneKey string) string {
+	if i := strings.LastIndexByte(paneKey, '|'); i >= 0 {
+		return paneKey[i+1:]
+	}
+	return ""
+}
+
+func tsOrNow(t time.Time) time.Time {
+	if t.IsZero() {
+		return time.Now().UTC()
+	}
+	return t
+}
+
+// promptSource reports "mcp" when the prompt matches a send/ask Loom logged
+// for this agent, else "terminal".
+func promptSource(ctx context.Context, tx *sql.Tx, agentID, raw string) string {
+	raw = strings.TrimSpace(raw)
+	if agentID == "" || raw == "" {
+		return "terminal"
+	}
+	var one int
+	err := tx.QueryRowContext(ctx, `SELECT 1 FROM events WHERE agent_id = ? AND kind IN (?, ?) AND trim(text) = ? LIMIT 1`, agentID, EventSend, EventAsk, raw).Scan(&one)
+	if err == nil {
+		return "mcp"
+	}
+	return "terminal"
+}
+
+// applyTrajOps writes parser output: each turn start/end, step and effect
+// gets an events row first, and its row carries that seq. It returns the
+// number of events written.
+func applyTrajOps(ctx context.Context, tx *sql.Tx, ins *eventInserter, run *Run, ops []trajOp) (int, error) {
+	n := 0
+	base := Event{SiteID: run.SiteID, AgentID: run.AgentID, PaneID: paneIDFromKey(run.PaneKey), Source: "transcript"}
+	event := func(kind string, ts time.Time, text, commit string, attrs map[string]any) (int64, error) {
+		e := base
+		e.Kind, e.TS, e.Text, e.Commit, e.Attrs = kind, tsOrNow(ts), text, commit, attrs
+		e.Attrs["run_id"] = run.RunID
+		out, err := ins.insert(ctx, e)
+		n++
+		return out.Seq, err
+	}
+	for _, op := range ops {
+		switch op.Kind {
+		case EventTurnStart:
+			t := op.Turn
+			src := promptSource(ctx, tx, run.AgentID, t.promptRaw)
+			seq, err := event(EventTurnStart, t.Started, t.Prompt, "", map[string]any{"turn_id": t.ID, "prompt_source": src})
+			if err != nil {
+				return n, err
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO turns (turn_id, run_id, seq_start, started, prompt, prompt_source, outcome, cwd, git_branch, permission_mode) VALUES (?,?,?,?,?,?,?,?,?,?)`,
+				t.ID, run.RunID, seq, formatTS(tsOrNow(t.Started)), t.Prompt, src, OutcomeRunning, t.CWD, t.GitBranch, t.PermissionMode); err != nil {
+				return n, err
+			}
+		case EventTurnEnd:
+			t := op.Turn
+			text := t.Summary
+			if text == "" {
+				text = op.Outcome
+			}
+			seq, err := event(EventTurnEnd, op.TS, text, "", map[string]any{"turn_id": t.ID, "outcome": op.Outcome})
+			if err != nil {
+				return n, err
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE turns SET seq_end=?, ended=?, outcome=?, summary=?, cwd=?, permission_mode=? WHERE turn_id=?`,
+				seq, formatTS(tsOrNow(op.TS)), op.Outcome, t.Summary, t.CWD, t.PermissionMode, t.ID); err != nil {
+				return n, err
+			}
+		case "turn_summary":
+			if _, err := tx.ExecContext(ctx, `UPDATE turns SET summary=? WHERE turn_id=?`, op.Turn.Summary, op.Turn.ID); err != nil {
+				return n, err
+			}
+		case EventStep:
+			s := op.Step
+			text := strings.TrimSpace(s.Tool + " " + clipHead(s.Target, 300))
+			seq, err := event(EventStep, s.TS, text, "", map[string]any{"turn_id": s.TurnID, "step_id": s.ID, "tool": s.Tool})
+			if err != nil {
+				return n, err
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO steps (step_id, turn_id, seq, ts, tool, target, input_clip) VALUES (?,?,?,?,?,?,?)`,
+				s.ID, s.TurnID, seq, formatTS(tsOrNow(s.TS)), s.Tool, s.Target, s.Input); err != nil {
+				return n, err
+			}
+		case "step_result":
+			s := op.Step
+			if _, err := tx.ExecContext(ctx, `UPDATE steps SET ok=?, exit_code=?, duration_ms=?, error_clip=? WHERE step_id=?`, s.OK, s.ExitCode, s.DurationMs, s.Error, s.ID); err != nil {
+				return n, err
+			}
+		case EventArtifact:
+			f := op.Effect
+			attrs := map[string]any{"turn_id": f.TurnID, "step_id": f.StepID, "effect": f.Kind}
+			for k, v := range f.Detail {
+				attrs[k] = v
+			}
+			seq, err := event(EventArtifact, f.TS, strings.TrimSpace(f.Kind+" "+clipHead(f.Target, 300)), f.Commit, attrs)
+			if err != nil {
+				return n, err
+			}
+			var detail any
+			if len(f.Detail) > 0 {
+				b, _ := json.Marshal(f.Detail)
+				detail = string(b)
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO effects (step_id, seq, ts, kind, target, basename, detail) VALUES (?,?,?,?,?,?,?)`,
+				f.StepID, seq, formatTS(tsOrNow(f.TS)), f.Kind, f.Target, f.Basename, detail); err != nil {
+				return n, err
+			}
+		}
+	}
+	return n, nil
 }

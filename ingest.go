@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"os"
@@ -402,6 +403,10 @@ func (i *Ingestor) applyChunk(ctx context.Context, site Site, c fileChunk, run *
 	}
 	if mapped {
 		run.AgentID, run.PaneKey, run.SessionID = sm.agentID, sm.paneKey, sm.res.SessionID
+		if run.Title == "" && sm.res.Title != "" {
+			// Codex's own thread title, a free native hint.
+			run.Title = clipHeadTail(i.redactText(sm.res.Title), 300)
+		}
 	}
 	lines, offset, skip := tailAdvance(c, run.SkipPartial, i.maxBytes)
 	if skip && !run.SkipPartial {
@@ -469,9 +474,50 @@ func (i *Ingestor) commitRun(ctx context.Context, run *Run) error {
 	return nil
 }
 
-// parseRun parses spooled bytes after the run's parse watermark. The
-// deterministic parser is added in the next step; for now the spool only
-// accumulates.
+// parseRun parses spooled bytes after the run's parse watermark and writes
+// the resulting turns, steps, effects and events in the caller's transaction.
 func (i *Ingestor) parseRun(ctx context.Context, tx *sql.Tx, ins *eventInserter, run *Run) (int, error) {
-	return 0, nil
+	if run.ParsedTo >= run.SpoolSize {
+		return 0, nil
+	}
+	data, err := i.spool.Read(run.SiteID, run.RunID, run.ParsedTo, run.SpoolSize)
+	if err != nil {
+		return 0, err
+	}
+	// Only whole lines are parsed (the spool only ever holds whole lines, but
+	// be safe against a torn spool after a crash).
+	if last := bytes.LastIndexByte(data, '\n'); last < 0 {
+		return 0, nil
+	} else {
+		data = data[:last+1]
+	}
+	var st parseState
+	if run.ParseState != "" {
+		if err := json.Unmarshal([]byte(run.ParseState), &st); err != nil {
+			st = parseState{}
+		}
+	}
+	p := newTrajParser(run.RunID, run.AgentKind, &st, i.redact)
+	p.parse(data)
+	n, err := applyTrajOps(ctx, tx, ins, run, p.ops)
+	if err != nil {
+		return n, err
+	}
+	if p.title != "" {
+		run.Title = p.clean(p.title, 300)
+	}
+	b, err := json.Marshal(&st)
+	if err != nil {
+		return n, err
+	}
+	run.ParseState = string(b)
+	run.ParsedTo += int64(len(data))
+	return n, nil
+}
+
+func (i *Ingestor) redactText(s string) string {
+	if i.redact {
+		return redactSecrets(s)
+	}
+	return s
 }
