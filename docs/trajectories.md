@@ -33,7 +33,8 @@ The design and its review history are in
    `fail` is logged as a `violation` event.
 3. **Probes** answer clauses about live state (a file, a port, a process, a
    git repo, a loopback URL) by running fixed read-only commands on the site.
-4. **The stenographer** runs every hour by default. It sends each finished,
+4. **The stenographer** runs every hour by default, once you turn it on in the
+   **Settings** tab (it is off on a fresh deployment). It sends each finished,
    untranscribed turn to an LLM **without its results** and stores the
    design-by-contract record the model infers. These records start as
    `inferred` and wait for you to accept, reject or edit them.
@@ -207,7 +208,10 @@ All due probes of one site go into one SSH command, and at most
 
 ## Stenographer
 
-The stenographer infers contracts for finished turns. To avoid **hindsight
+The stenographer infers contracts for finished turns. It is **off by
+default**, so a fresh deployment never spends tokens: turn it on with the
+master switch in the **Settings** tab (or `LOOM_STENOGRAPHER_ENABLED=true`)
+once a host and an API key are configured. To avoid **hindsight
 contracts** (postconditions that just describe what happened, so every check
 passes), each request is **blind to outcomes**:
 
@@ -234,8 +238,15 @@ Consecutive turns are packed into requests of up to
 gets at most 6 requests per pass, and at most `LOOM_STENOGRAPHER_CONCURRENCY`
 requests are in flight across the head.
 
+**Switch.** While the stenographer is off, no scheduled pass, **transcribe
+now** or `transcribe_now` request is sent; a request already in flight
+finishes. When it is turned on, agents resume on their normal schedule:
+an agent with an earlier job is due one interval after it, and an agent
+never transcribed waits one interval from the moment the switch went on (so
+turning it on does not fire every agent at once).
+
 **Budget.** Usage is the backend's reported token count, summed since UTC
-midnight, and survives restarts. A request is not sent if it would exceed
+midnight, and survives restarts and settings changes. A request is not sent if it would exceed
 `LOOM_STENOGRAPHER_DAILY_TOKENS`. The state then shows `budget_exhausted`
 until the next UTC day.
 
@@ -248,8 +259,8 @@ stenographer writes carries `transcribed_at`, `steno_job_id`, `backend` and
 
 | Backend | How | Cost |
 |---|---|---|
-| `codex` (default) | runs the pinned `codex exec` from the image against `LOOM_STENOGRAPHER_HOST`, through a custom provider over the Responses WebSocket (HTTP with `LOOM_STENOGRAPHER_WEBSOCKET=false`), in a private temp `CODEX_HOME` and working directory | about **10k tokens of agent overhead per call**, on top of the payload. One window of 2 turns with 4 steps used 15,580 tokens. |
-| `chat` | `POST {HOST}/chat/completions` with a strict JSON schema | payload only. Re-transcribing one short turn used 2,409 tokens. |
+| `codex` | runs the pinned `codex exec` from the image against `LOOM_STENOGRAPHER_HOST`, through a custom provider over the Responses WebSocket (HTTP with `LOOM_STENOGRAPHER_WEBSOCKET=false`), in a private temp `CODEX_HOME` and working directory | about **10k tokens of agent overhead per call**, on top of the payload. One window of 2 turns with 4 steps used 15,580 tokens. |
+| `chat` (default) | `POST {HOST}/chat/completions` with a strict JSON schema | payload only. Re-transcribing one short turn used 2,409 tokens. |
 
 Use `chat` when the endpoint supports strict structured output. Hourly
 per-agent batching spreads codex's per-call overhead. The codex child process
@@ -262,6 +273,12 @@ put on the command line.
 All variables are optional. Put them in `.env` next to `docker-compose.yml`;
 Compose passes them through (see [compose.md](compose.md)).
 
+The `LOOM_STENOGRAPHER_*` variables are **defaults**. Values saved in the
+Settings tab override them, take effect without a restart, and are stored
+on the head in `$LOOM_DATA_DIR/settings.json` (mode `0600`, written
+atomically; in memory only without a data dir). Each field can be reset to
+its env default.
+
 | Variable | Default | Meaning |
 |---|---|---|
 | `LOOM_INGEST` | `true` | Tail agent transcripts (`--ingest`) |
@@ -271,9 +288,10 @@ Compose passes them through (see [compose.md](compose.md)).
 | `LOOM_PROBES` | `true` | Run read-only probes |
 | `LOOM_PROBE_EVERY` | `5m` | Invariant probe interval per agent |
 | `LOOM_PROBE_CONCURRENCY` | `2` | Probe commands in flight per site |
-| `LOOM_STENOGRAPHER_HOST` | unset (disabled) | OpenAI-compatible base URL, e.g. `https://llm.example.invalid/v1` |
+| `LOOM_STENOGRAPHER_ENABLED` | `false` | Master switch. Off sends nothing. It cannot be on without a host and a key. |
+| `LOOM_STENOGRAPHER_HOST` | unset | OpenAI-compatible base URL, e.g. `https://llm.example.invalid/v1` |
 | `LOOM_STENOGRAPHER_KEY` | | API key, sent as `Authorization: Bearer …` |
-| `LOOM_STENOGRAPHER_BACKEND` | `codex` | `codex` or `chat` |
+| `LOOM_STENOGRAPHER_BACKEND` | `chat` | `chat` or `codex` |
 | `LOOM_STENOGRAPHER_MODEL` | `gpt-6-sol` | Model name |
 | `LOOM_STENOGRAPHER_WEBSOCKET` | `true` | codex backend: Responses WebSocket, `false` for HTTP |
 | `LOOM_STENOGRAPHER_EVERY` | `1h` | Per-agent cadence |
@@ -296,10 +314,14 @@ Compose passes them through (see [compose.md](compose.md)).
   when the stenographer is off. The stenographer reads the parsed rows, so
   dropping raw bytes loses no contract inference.
 - **What leaves the head.** Only blind stenographer requests go to the
-  endpoint, and only when `LOOM_STENOGRAPHER_HOST` is set. The agent's final
+  endpoint, and only while the stenographer is switched on. The Settings
+  tab's **test connection** sends one `GET {host}/models` (no tokens). The agent's final
   message and tool outputs are never sent.
 - **Secrets.** The stenographer key and host are redacted from every stored
-  or logged error, and the status never shows them.
+  or logged error, and the status never shows them. The key is write-only:
+  no HTTP response, MCP tool, log line, event or UI payload returns it, only
+  whether one is set and where it comes from. It is stored only in the
+  environment and, when saved from the UI, in `settings.json` (mode `0600`).
 - **Files.** `events.db` and its `-wal`/`-shm` files are created with mode
   `0600`.
 
@@ -329,7 +351,7 @@ clause makes the item descriptive). **+ add contract** adds a human item to the
 turn: pick the kind, then enter the text and an optional clause. Errors from
 the head, such as a clause the kind does not allow, appear inline.
 **transcribe now** runs a stenographer pass for the agent. It is disabled
-while the stenographer is disabled.
+while the stenographer is off or not configured.
 
 **Timeline tab.** Each agent gets a lane (site · session · agent kind) over a
 time axis:
@@ -346,10 +368,30 @@ opens the turn's card in a detail panel, with `‹`/`›` to step through the ru
 The view refreshes every 30s unless you are zoomed in. Very wide ranges show
 the newest 2000 turns and 3000 artifacts.
 
-**Status line.** The Notes and Timeline toolbars show the stenographer's
-state, tokens used today against the daily budget, the backlog of
-untranscribed turns, the time since the last batch and the last error.
-Hovering shows details. It is refreshed at most every 30s.
+**Status line.** The Notes, Timeline and Settings toolbars show the
+stenographer's state (`off` when switched off), the time since the last
+successful transcription (`last ok 12m ago`, or `never`), tokens used today
+against the daily budget, the backlog of untranscribed turns and the last
+error. Hovering shows details, including the last batch. It is refreshed at
+most every 30s.
+
+**Settings tab.** The stenographer's master switch, with the reason when it
+cannot be turned on (no host or key) or is on but not running (for example,
+the codex backend without a codex executable), and the last successful
+transcription (absolute time and how long ago, or `never`), state, tokens
+today and backlog. Below it, the endpoint: host, API key, backend (`chat` or
+`codex`), model, websocket (codex only), interval, every N steps, daily token
+budget, concurrency and max input tokens. Each field shows whether its value
+was **saved**, comes from **env**, or is the built-in **default**; saved
+fields have **reset** to return to the env default. The key field is
+write-only: it shows `set · saved`, `set · env` or `not set`; leaving it
+empty keeps the key, and **clear saved key** removes the saved one (falling
+back to `LOOM_STENOGRAPHER_KEY`). Values are validated by the head (http(s)
+URL, durations between 1m and 168h, integer ranges). **test connection**
+sends one `GET {host}/models` with the key (using the form's unsaved host,
+key and model if changed) and checks that the model is listed; it requests no
+completion. Every change is logged as a `settings` event naming the changed
+fields and the switch, never their values.
 
 ## HTTP and MCP
 
@@ -366,13 +408,17 @@ $LOOM_TOKEN`.
 | `POST /api/v1/contracts` | `{"scope", "scope_ref", "kind", "text"?, "clause"?, "note"?}`: add a human contract |
 | `PATCH /api/v1/contracts/{id}` | `{"action": "accept\|reject\|edit", "text"?, "clause"?, "note"?}` |
 | `POST /api/v1/probes` | `{"agent_id", "pane_id"?, "probe"}`, `{"site_id", "probe"}` or `{"contract_id", ...}` |
-| `GET /api/v1/steno/status` | stenographer status |
+| `GET /api/v1/steno/status` | stenographer status, including `switch`, `disabled_reason` and `last_success_at` (finish time of the newest `done` job, `null` if none) |
 | `POST /api/v1/steno/transcribe` | `{"agent_id", "max_turns"?}`; waits for the jobs |
+| `GET /api/v1/settings` | settings view, no secrets: per stenographer field its `value`, `source` (`saved`, `env`, `default`), env `default` and variable; for the key only `set`/`default_set`; `can_enable`/`enable_blocker` |
+| `PUT /api/v1/settings` | partial update `{"stenographer": {"enabled"?, "host"?, "key"?, "backend"?, "model"?, "websocket"?, "every"?, "every_steps"?, "daily_tokens"?, "concurrency"?, "max_input_tokens"?}, "reset"?: [fields], "clear_key"?: bool}`. `null` resets a field; an empty key is ignored. Invalid input changes nothing (400). |
+| `POST /api/v1/settings/steno/test` | `{"host"?, "key"?, "model"?}` (defaults: the saved values): one `GET {host}/models`, then checks the model is listed |
 
 The MCP tools `agent_timeline`, `get_turn`, `list_artifacts`,
 `list_violations`, `steno_status` and `run_probe` read this data.
 `set_contract`, `review_contract` and `transcribe_now` write it (they need
-`MCP_READONLY=false`). See [mcp.md](mcp.md). `query_events_sql` can query
+`MCP_READONLY=false`). Settings cannot be changed over MCP, even with
+`MCP_READONLY=false`. See [mcp.md](mcp.md). `query_events_sql` can query
 all the tables directly. For example, the turns that wrote to `serve.sh` and
 then failed a check:
 

@@ -36,10 +36,13 @@ services:
       LOOM_PROBE_EVERY: "${LOOM_PROBE_EVERY:-}" # invariant probe interval per agent (5m)
       LOOM_PROBE_CONCURRENCY: "${LOOM_PROBE_CONCURRENCY:-}" # probe commands per site (2)
       # Stenographer: infers design-by-contract records for finished turns.
-      # Disabled unless LOOM_STENOGRAPHER_HOST is set.
+      # These are defaults; the UI's Settings tab overrides them at runtime
+      # (saved in /data/settings.json). Off unless switched on there or with
+      # LOOM_STENOGRAPHER_ENABLED=true, and never without a host and key.
+      LOOM_STENOGRAPHER_ENABLED: "${LOOM_STENOGRAPHER_ENABLED:-}" # master switch (false)
       LOOM_STENOGRAPHER_HOST: "${LOOM_STENOGRAPHER_HOST:-}" # OpenAI-compatible base URL, e.g. https://llm.example.invalid/v1
       LOOM_STENOGRAPHER_KEY: "${LOOM_STENOGRAPHER_KEY:-}"
-      LOOM_STENOGRAPHER_BACKEND: "${LOOM_STENOGRAPHER_BACKEND:-}" # codex | chat (codex)
+      LOOM_STENOGRAPHER_BACKEND: "${LOOM_STENOGRAPHER_BACKEND:-}" # chat | codex (chat)
       LOOM_STENOGRAPHER_MODEL: "${LOOM_STENOGRAPHER_MODEL:-}" # (gpt-6-sol)
       LOOM_STENOGRAPHER_WEBSOCKET: "${LOOM_STENOGRAPHER_WEBSOCKET:-}" # codex backend over the Responses WebSocket (true)
       LOOM_STENOGRAPHER_EVERY: "${LOOM_STENOGRAPHER_EVERY:-}" # per-agent cadence (1h)

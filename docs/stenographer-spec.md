@@ -760,3 +760,44 @@ Found while implementing; the sections above already reflect them.
 3. The end-to-end run against a real endpoint was done in step 6 (item 7,
    both backends) and is not repeated here.
 
+
+## Implementation corrections (Settings tab and master switch)
+
+1. **Default backend is `chat`.** `POST {host}/chat/completions` with a strict
+   `json_schema` response format costs only the payload; `codex` (about 10k
+   tokens of overhead per call) stays selectable.
+2. **Master switch, off by default.** The stenographer always exists on the
+   head but runs only while its switch is on. The env default is
+   `LOOM_STENOGRAPHER_ENABLED` (default `false`), so a fresh deployment never
+   spends tokens; a deployment that only sets `LOOM_STENOGRAPHER_HOST` must
+   now also turn the switch on. Off means no scheduled pass, no **transcribe
+   now** / `transcribe_now`; a request in flight finishes and the agent's
+   remaining windows are skipped. The switch cannot be on without a host and
+   a key. Turning it on restarts the schedule origin, so never-transcribed
+   agents wait one interval instead of all firing at once.
+3. **Runtime settings.** A new **Settings** tab edits the switch and the
+   endpoint (host, key, backend, model, websocket, interval, every N steps,
+   daily budget, concurrency, max input tokens). `LOOM_STENOGRAPHER_*` are
+   defaults; saved values override them, live in
+   `$LOOM_DATA_DIR/settings.json` (mode 0600, atomic write; in memory without
+   a data dir), and can be reset per field. `GET`/`PUT /api/v1/settings` and
+   `POST /api/v1/settings/steno/test` (one `GET {host}/models`, no
+   completion) use the UI's auth. There is no MCP tool for settings, even
+   with `MCP_READONLY=false`. Changes are logged as `settings` events (field
+   names and the switch only).
+4. **Reconfiguration.** The stenographer reads an immutable configuration
+   snapshot (backend, semaphore, config) swapped atomically by
+   `Reconfigure`; each pass, and each request window within it, loads the
+   current snapshot, so changes apply on the next pass without a restart.
+   The budget is still the sum of today's `steno_jobs` tokens, so it keeps
+   counting across changes. Redaction covers every key and host configured
+   since start.
+5. **The API key is write-only.** Views, status, MCP output, events and logs
+   only say whether a key is set and where it comes from (`saved`, `env`);
+   an empty key field keeps the key and **clear saved key** removes the saved
+   one.
+6. **`last_success_at`.** `GET /api/v1/steno/status` and `steno_status` add
+   `last_success_at` (the `finished` time of the newest `done` job, `null`
+   if none), plus `switch` and `disabled_reason`. The status line shows
+   `last ok 12m ago` (or `never`) and the Settings tab shows the absolute and
+   relative time.
