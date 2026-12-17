@@ -30,6 +30,8 @@ type Server struct {
 	// Notes is the head-hosted Notes graph. NewServer starts an in-memory
 	// store; main replaces it with a file-backed one before serving.
 	Notes *NotesStore
+	// Events is the agent event log; nil disables it.
+	Events *EventLog
 }
 
 func NewServer(manager *Manager, logger *slog.Logger) (*Server, error) {
@@ -59,6 +61,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/v1/notes", s.notes)
 	mux.HandleFunc("/api/v1/notes/chat", s.notesChat)
 	mux.HandleFunc("/api/v1/notes/events", s.notesEvents)
+	mux.HandleFunc("/api/v1/notes/search", s.notesSearch)
+	mux.HandleFunc("/api/v1/events", s.events)
 	mux.HandleFunc("/api/v1/terminal", s.terminal)
 	mux.Handle("/static/", staticHandler())
 	mux.HandleFunc("/", s.ui)

@@ -51,3 +51,32 @@ func TestNotesHTTPGetPutConflict(t *testing.T) {
 		t.Fatalf("stale PUT: %d %v", code, got)
 	}
 }
+
+func TestEventsHTTPIngestQueryAndSearch(t *testing.T) {
+	s, h := testServer(t)
+	l, err := OpenEventLog("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	s.Events = l
+	code, got := doJSON(t, h, http.MethodPost, "/api/v1/events", `{"events":[{"kind":"git_push","agent_id":"agent-10","repo":"sdxl","commit":"abc","text":"push VAE fix","source":"spoofed","seq":99}]}`)
+	if code != 200 || !strings.Contains(mustJSON(got), `"source":"ingest"`) || strings.Contains(mustJSON(got), `"seq":99`) {
+		t.Fatalf("ingest: %d %v", code, got)
+	}
+	if code, _ := doJSON(t, h, http.MethodPost, "/api/v1/events", `{"events":[{"kind":"Bad Kind"}]}`); code != 400 {
+		t.Fatalf("bad kind accepted: %d", code)
+	}
+	s.RecordEvents([]Event{{Kind: EventActivity, AgentID: "agent-20", Text: "working"}})
+	code, got = doJSON(t, h, http.MethodGet, "/api/v1/events?after=1&order=asc", "")
+	if code != 200 || len(got["events"].([]any)) != 1 || !strings.Contains(mustJSON(got), `"agent_id":"agent-20"`) {
+		t.Fatalf("query after: %d %v", code, got)
+	}
+	code, got = doJSON(t, h, http.MethodGet, "/api/v1/notes/search?q=vae", "")
+	if code != 200 || len(got["log_hits"].([]any)) != 1 {
+		t.Fatalf("search: %d %v", code, got)
+	}
+	if code, _ := doJSON(t, h, http.MethodGet, "/api/v1/events?since=yesterday", ""); code != 400 {
+		t.Fatalf("bad since accepted: %d", code)
+	}
+}
