@@ -32,6 +32,9 @@ type Server struct {
 	Notes *NotesStore
 	// Events is the agent event log; nil disables it.
 	Events *EventLog
+	// MCP configures the /mcp endpoint.
+	MCP         MCPOptions
+	mcpSessions mcpSessions
 }
 
 func NewServer(manager *Manager, logger *slog.Logger) (*Server, error) {
@@ -47,7 +50,7 @@ func NewServer(manager *Manager, logger *slog.Logger) (*Server, error) {
 		logger = slog.Default()
 	}
 	notes, _ := OpenNotesStore("")
-	return &Server{Manager: manager, Token: token, Log: logger, Active: map[string]*terminalClient{}, Notes: notes}, nil
+	return &Server{Manager: manager, Token: token, Log: logger, Active: map[string]*terminalClient{}, Notes: notes, MCP: MCPOptions{Enabled: true, ReadOnly: true}}, nil
 }
 
 func (s *Server) Handler() http.Handler {
@@ -64,6 +67,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/v1/notes/search", s.notesSearch)
 	mux.HandleFunc("/api/v1/events", s.events)
 	mux.HandleFunc("/api/v1/events/stats", s.eventStats)
+	mux.HandleFunc("/mcp", s.mcp)
 	mux.HandleFunc("/api/v1/terminal", s.terminal)
 	mux.Handle("/static/", staticHandler())
 	mux.HandleFunc("/", s.ui)
@@ -72,7 +76,8 @@ func (s *Server) Handler() http.Handler {
 
 func (s *Server) auth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/v1/health" || r.URL.Path == "/login" || r.URL.Path == "/logout" {
+		// /mcp checks its own Bearer token (and never the session cookie).
+		if r.URL.Path == "/api/v1/health" || r.URL.Path == "/login" || r.URL.Path == "/logout" || r.URL.Path == "/mcp" {
 			next.ServeHTTP(w, r)
 			return
 		}

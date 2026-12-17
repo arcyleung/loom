@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -23,6 +24,8 @@ func main() {
 	configPath := flag.String("config", "./hosts.yaml", "path to structured hosts YAML (example: --config ./hosts.yaml)")
 	listen := flag.String("listen", "0.0.0.0:4567", "HTTP listen address")
 	dataDir := flag.String("data-dir", os.Getenv("LOOM_DATA_DIR"), "directory for the Notes graph and agent log (env LOOM_DATA_DIR; empty keeps them in memory)")
+	mcpEnabled := flag.Bool("mcp", envBool("LOOM_MCP", true), "serve the MCP endpoint at /mcp (env LOOM_MCP)")
+	mcpReadOnly := flag.Bool("mcp-readonly", envBool("MCP_READONLY", true), "MCP clients may only read; set false to allow note edits and sending prompts to agents (env MCP_READONLY)")
 	flag.Parse()
 	cfg, err := loom.LoadConfig(*configPath)
 	if err != nil {
@@ -64,6 +67,10 @@ func main() {
 	}
 	defer events.Close()
 	server.Events = events
+	server.MCP = loom.MCPOptions{Enabled: *mcpEnabled, ReadOnly: *mcpReadOnly}
+	if *mcpEnabled {
+		logger.Info("mcp endpoint enabled", "path", "/mcp", "readonly", *mcpReadOnly)
+	}
 	logger.Info("loom login token generated", "token", server.Token, "login", "http://"+*listen+"/login", "listen", *listen)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -81,5 +88,18 @@ func main() {
 	if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		logger.Error("http server stopped", "error", err)
 		os.Exit(1)
+	}
+}
+
+// envBool reads a boolean environment variable, falling back to def when it is
+// unset or not a recognised value.
+func envBool(name string, def bool) bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(name))) {
+	case "1", "true", "yes", "on":
+		return true
+	case "0", "false", "no", "off":
+		return false
+	default:
+		return def
 	}
 }
