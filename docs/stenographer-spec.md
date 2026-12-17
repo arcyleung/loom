@@ -1,0 +1,436 @@
+# Spec: agent trajectories, the stenographer, and design-by-contract records
+
+Status: **approved; steps 1–2 implemented** (see "Implementation corrections" at the end). Branch `feat/notes-cwd-mcp`, building on
+[notes-mcp-spec.md](notes-mcp-spec.md) and [mcp.md](mcp.md).
+
+## Goal
+
+Help the human understand what each agent did, as a thread of execution: what
+it was asked, which steps it took, which artifacts it produced and when, and
+whether each step did what it was supposed to without breaking anything. All of
+this should be queryable quickly from the web UI and over MCP.
+
+Loom stays an **out-of-band observer**. It reads transcripts and runs read-only
+probes. It never asks agents to plan, report or summarize in-band, because that
+takes their time and tokens away from the task.
+
+Not in scope: coordinating agents (a kanban board the agents use, as in
+Gastown/beads), and PR- or document-level tracking (GitHub Noodles). Loom tracks
+operational state changes at a lower, engineering level. It links to the
+code-level view through commit SHAs.
+
+## Architecture
+
+```
+ site (ssh, read-only)                         Loom head
+ ─────────────────────                         ─────────
+ ~/.claude/projects/…/<s>.jsonl ─┐  tail from   ┌─────────────┐  deterministic   ┌──────────┐
+ ~/.codex/sessions/…/rollout-*  ─┴─ offset ───▶ │ raw spool   │ ───────────────▶ │ runs     │
+                                    (scan loop) │ data/raw/…  │  parser (Go)     │ turns    │
+                                                └─────┬───────┘                  │ steps    │
+                                                      │ every N steps / T time   │ effects  │
+                                                      ▼                          └────┬─────┘
+                                                ┌─────────────┐  contracts            │
+                                                │ stenographer│ ──────────────▶ contracts
+                                                │ (vLLM, LLM) │                       │
+                                                └─────────────┘                       ▼
+ probes (ssh exec, read-only, allowlisted) ◀──────────────────────────────────  checker ──▶ checks
+                                                                       (deterministic) │
+                                                         events (seq = global order) ◀─┘
+```
+
+There are three layers, each with one job:
+
+1. **Ingest + parse (deterministic, no LLM).** Turns, steps and effects are
+   built from transcript fields as soon as the bytes arrive. Timelines and
+   artifacts work even when the stenographer is down.
+2. **Stenographer (LLM, batched, budgeted).** Infers the *contract* of each step
+   and turn: intent, expected output, preconditions, postconditions, relevant
+   invariants. It writes them as structured records. It **never** decides
+   pass/fail.
+3. **Checker (deterministic).** Evaluates contract clauses against the recorded
+   effects and live probes. It produces `pass`/`fail`/`unknown` with the `seq`
+   of the evidence.
+
+## 1. Ingest
+
+### Pane identity and pane → transcript mapping
+
+Checked on the live hosts (tmux 3.4, Claude Code 2.1.323, codex 0.178):
+
+- **Pane identity.** tmux exports `TMUX_PANE=%N` and
+  `TMUX=<socket>,<server_pid>,<session_idx>` into every process in a pane.
+  `#{pane_index}` is only a position within its window and is renumbered when
+  panes move, so it is not used. A pane id `%N` is unique within one tmux
+  server but restarts from `%0` when the server restarts. Loom's pane key is
+  therefore **(site, socket, server_pid, pane_id)**, which discovery gets from
+  `#{pid}` along with `#{pane_id}`. This comes from a separate `SRV|%N|#{pid}` discovery record. Agent processes are found by walking down
+  from `#{pane_pid}` and confirmed by `TMUX_PANE` in `/proc/<pid>/environ`.
+  That check also skips other users' processes, whose environ is unreadable.
+  `agent_id` (the Notes node) stays session-level so existing notes keep their
+  links; the pane key is stored alongside it.
+
+| Agent | Mapping | Confidence |
+|---|---|---|
+| Claude Code | agent pid → `~/.claude/sessions/<pid>.json` (`sessionId`, `cwd`, `procStart`) → `~/.claude/projects/<cwd with every non-alphanumeric character → ->/<sessionId>.jsonl` (falls back to `~/.claude/projects/*/<sessionId>.jsonl`). `procStart` is compared with field 22 of `/proc/<pid>/stat` so a reused pid is never matched. | **exact** |
+| Codex | Codex does not keep its rollout open (verified). Read-only query of `~/.codex/state_5.sqlite` `threads` (`id`, `rollout_path`, `cwd`, `updated_at`, `title`, `first_user_message`, `git_sha`, `git_branch`), restricted to threads with an active `~/.codex/thread-writer-locks/<id>.lock`, `cwd` = the pane's cwd, and `updated_at` ≥ the agent process start time. | exact when one thread matches, otherwise `ambiguous` (shown, not guessed) |
+
+Ambiguous or unmapped panes get **no** run. They are logged as `transcript_mapping` events (one per change). A transcript claimed by two panes is ambiguous for both. A run (`runs` row) is one transcript file. When an agent starts a new session in
+the same pane, a new run is linked to the same `agent_id`. Codex's `title` and
+`first_user_message` are passed to the stenographer as native hints, the same
+way Claude Code's `ai-title` records are.
+
+### Incremental tail
+
+On each scan (default every 10s), one SSH command per site, a read-only `python3 -I` script that does mapping and tailing together (so **sites need python3**), runs for all tracked
+transcripts. It prints each file's size, inode and up to `LOOM_INGEST_MAX_BYTES`
+(default 2 MB) starting at the stored offset. The offset only advances to the last
+complete line. If the inode changed or the size shrank, the file was rotated or
+truncated: Loom starts a new run and reads it from byte 0.
+
+### Raw spool (your decision 2)
+
+- Raw lines are appended exactly as received to
+  `$LOOM_DATA_DIR/raw/<site>/<run>.jsonl` (mode 0600).
+- Each run has two watermarks, both byte offsets into the spool:
+  `parsed_to` (deterministic parse) and `transcribed_to` (the stenographer
+  committed records for everything before it).
+- Once the stenographer and checker have finished a range, its bytes are
+  **discarded**. The spool is compacted by rewriting the remaining tail, and an
+  event `raw_discarded {from,to}` is logged.
+- Safety cap: `LOOM_RAW_MAX_MB` per run (default 256). If the stenographer
+  falls that far behind, the oldest parsed-but-untranscribed bytes are dropped
+  and logged as `raw_dropped`. The deterministic records still exist; only the
+  contract inference is lost for that range.
+
+### Deterministic parse (field mapping)
+
+| Record | Claude Code source | Codex source |
+|---|---|---|
+| turn start | `user` record that is a prompt (not a tool_result), with `promptId`, `timestamp`, `cwd`, `gitBranch`, `permissionMode` | `event_msg/task_started` + `turn_context` |
+| turn end | assistant `stop_reason: end_turn` with no pending tool call, the next prompt, or an interruption (`interrupted` → outcome `interrupted`). Sidechain, `isMeta` and slash-command output records are skipped. | `task_complete` (with an error → `aborted`) / `turn_aborted` |
+| prompt source | terminal by default, `mcp` if it matches a logged `send`/`ask` | same |
+| step | assistant `tool_use` {name, input} paired with `tool_result` / `toolUseResult` by id: `is_error`, `code`, `durationMs`, `interrupted` | `custom_tool_call` / `function_call` + matching `*_output` |
+| effects | Write/Edit/MultiEdit → `file_write`/`file_edit` (path). Bash → `exec` (command, exit code), with `git commit`/`git push` parsed into `git_commit` (SHA from output)/`git_push`. WebFetch → `fetch`. | `exec` command text → same classifier. `apply_patch` → `file_edit` per path. |
+| summary hint | the turn's final assistant text block; `ai-title` records (native, free) | final `message` of the turn |
+| native recap | any scaffold-native summary record found in the transcript (e.g. Claude Code `ai-title`, or a recap if the scaffold writes one) is passed to the stenographer as a hint | — |
+
+File, fetch and git effects are recorded only when their step succeeded. `exec` effects are always recorded, with the exit code.
+
+Only clipped fields are stored on the head: prompt ≤ 4 KB; command ≤ 1 KB;
+summary ≤ 4 KB; error ≤ 1 KB, keeping the start and end. File contents and full
+tool outputs are never stored outside the raw spool. Secret-looking strings (key
+patterns, `Authorization:`, `*_TOKEN=`, private-key blocks) are redacted before
+anything is written to SQLite or sent to the stenographer
+(`LOOM_REDACT=true`).
+
+Each turn, step and effect also appends an `events` row (kinds `turn_start`,
+`turn_end`, `step`, `artifact`). `seq` stays the single global order across
+agents and sites.
+
+## 2. Stenographer
+
+### Configuration
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `LOOM_STENOGRAPHER_HOST` | — (disabled) | OpenAI-compatible base URL (e.g. `https://…/v1`), used as the model endpoint |
+| `LOOM_STENOGRAPHER_KEY` | — | API key, sent as `Authorization: Bearer …` |
+| `LOOM_STENOGRAPHER_BACKEND` | `codex` | `codex`: run `codex exec` (see below). `chat`: call `POST {HOST}/chat/completions` directly. |
+| `LOOM_STENOGRAPHER_WEBSOCKET` | `true` | codex backend: use the Responses WebSocket (`wss`); `false` uses HTTP |
+| `LOOM_STENOGRAPHER_MODEL` | `gpt-6-sol` | model name. Verified on the configured endpoint, which also serves Claude models. |
+| `LOOM_STENOGRAPHER_EVERY` | `1h` | **hourly**: each agent with untranscribed steps is transcribed once per interval |
+| `LOOM_STENOGRAPHER_EVERY_STEPS` | `0` (off) | optional extra trigger: transcribe as soon as an agent has ≥ N untranscribed steps |
+| `LOOM_STENOGRAPHER_MAX_INPUT_TOKENS` | `24000` | per request (estimated as bytes ÷ 3.5). Larger windows are split at turn boundaries. |
+| `LOOM_STENOGRAPHER_CONCURRENCY` | `2` | requests in flight per batch |
+| `LOOM_STENOGRAPHER_DAILY_TOKENS` | `2000000` | hard daily budget, counted from the backend's reported usage. When it's reached, batches wait until the next UTC day and the status shows `budget_exhausted`. |
+
+Nothing is sent when no agent has new steps. A batch is all agents due in that
+hour, sent under the concurrency limit.
+
+**`codex` backend (quick-test default, as requested).** It runs the pinned
+codex CLI from the image:
+
+```
+codex exec --ephemeral --skip-git-repo-check --sandbox read-only \
+  -c model_provider=steno -c model_providers.steno.base_url=$LOOM_STENOGRAPHER_HOST \
+  -c model_providers.steno.env_key=LOOM_STENOGRAPHER_KEY \
+  -c model_providers.steno.wire_api=responses \
+  -c model_providers.steno.supports_websockets=$LOOM_STENOGRAPHER_WEBSOCKET \
+  --model $LOOM_STENOGRAPHER_MODEL --output-schema <schema> -o <out.json> <prompt>
+```
+
+- It runs with a private `CODEX_HOME`, so it never touches the Notes chat's
+  Codex config.
+- **Transport: WebSocket** (`LOOM_STENOGRAPHER_WEBSOCKET=true`, the
+  default) now that the Tailscale Funnel endpoint accepts `wss` (handshake
+  returns `101`). Measured with the same request: about **1.0s over WebSocket
+  vs 2.0s over HTTP**, with identical tokens. Set it to `false` to fall back
+  to HTTP Responses.
+- The provider must be **custom** (`model_provider=steno`). Codex's built-in
+  `openai` provider still fails to open the WebSocket against this endpoint,
+  whether it gets `OPENAI_BASE_URL` or `-c openai_base_url=…`, while the
+  same URL and key work through a custom provider. So plain
+  `OPENAI_BASE_URL` / `OPENAI_API_KEY` is not used.
+- **Cost:** codex adds about **10k tokens of agent overhead per call** (a
+  one-line classification used 10,331). Hourly per-agent batching spreads that
+  cost; the daily budget counts codex's reported "tokens used".
+
+**`chat` backend.** `POST {HOST}/chat/completions` with
+`response_format: {type: json_schema, strict: true}`. Verified on the
+endpoint with `gpt-6-sol` and `claude-haiku-4-5`; the same classification cost
+about 100–300 tokens. Recommended once the quick test is done.
+
+### Avoiding hindsight contracts
+
+If the model sees a step's result, it writes postconditions that just describe
+what happened, and every check passes. So each request is **blind to
+outcomes**:
+
+- **Input to the model:** turn prompt, observed preconditions (cwd, branch,
+  permission mode), native summary hints, and for each step the tool name plus
+  clipped input (command, file path, URL). It also gets the previous turn's
+  contract for continuity, and the active human-authored invariants.
+- **Withheld:** tool results, exit codes, outputs, the agent's final message.
+- **Output (JSON schema enforced):**
+
+```json
+{
+  "turn": {
+    "turn_id": "…",
+    "goal": "one sentence: what the user wanted",
+    "preconditions": [<clause>],
+    "postconditions": [<clause>],
+    "category": "build|debug|deploy|refactor|research|ops|other"
+  },
+  "steps": [
+    {"step_id": "…", "intent": "why this step", "expects": [<clause>]}
+  ],
+  "invariants_suggested": [<clause>]
+}
+```
+
+Because results are withheld, requests are also much smaller, often 5–10×
+fewer tokens than the raw trajectory.
+
+The outcome narrative ("what actually happened") is assembled deterministically
+from effects and checks plus the agent's own final message. It doesn't cost an
+extra LLM call.
+
+### Clause vocabulary (shared by stenographer, humans and the checker)
+
+Clauses are small JSON predicates, not a general DSL. Unknown kinds are rejected
+when written.
+
+| Clause | Checked against |
+|---|---|
+| `{"file_written": "<path or glob>"}` / `{"file_unchanged": …}` | effects |
+| `{"writes_within": "<dir>"}` (`$cwd` allowed) | effects |
+| `{"command_ran": "<substring>"}` / `{"command_succeeds": "<substring>"}` | step exit codes |
+| `{"no_command": "<substring or /regex/>"}` | effects (invariant) |
+| `{"min_effects": {"git_commit": 1}}` / `{"max_effects": {"git_push": 0}}` | effects |
+| `{"branch_is": "main"}` | turn preconditions (recorded) |
+| `{"probe": {...}}` | live probe, see below |
+
+The stenographer may only emit clauses from this list. If it emits a malformed
+clause, that clause is dropped and counted in the job's `rejected_clauses`.
+
+### Records and authority
+
+Every record the stenographer writes or touches carries **`transcribed_at`**
+(UTC timestamp), `steno_job_id`, `backend` and `model`. `turns.transcribed_at`
+stays NULL until the turn has been transcribed, so "what hasn't been
+transcribed yet" is an indexed query.
+
+`contracts` rows carry `author` (`stenographer` + model + prompt version, or
+`human:<who>`) and `status` (`inferred` | `accepted` | `rejected` |
+`edited`). Human edits and acceptances are never overwritten by a later
+stenographer pass. Re-transcription only replaces rows that are still
+`inferred`.
+
+## 3. Checker and probes
+
+**Checker.** It runs after each deterministic parse and after each stenographer
+commit. For each clause it writes a `checks` row: `pass`/`fail`/`unknown`, the
+`evidence_seq`, and a short reason. Invariants (`scope` = agent, site or
+global; human-authored or accepted) are checked on every new step as it is
+parsed, so violations appear within one scan, without waiting for the
+stenographer. A `fail` appends an `events` row of kind `violation`.
+
+**Probes (your decision 3).** These are read-only commands the head runs over a
+separate SSH exec, never inside tmux. They don't touch the agent's session or
+transcript. Only fixed, parameterized kinds are allowed; arguments are
+validated and shell-quoted, and neither the stenographer nor a human can supply
+raw shell.
+
+| Probe | Command (sketch) |
+|---|---|
+| `{"file_exists": p}` / `{"file_sha256": [p, sha]}` | `test -e` / `sha256sum` |
+| `{"port_listening": {"port": 8010, "addr": "127.0.0.1"}}` | `ss -ltnH` parsed on the head |
+| `{"process_running": "<pattern>"}` | `pgrep -af` |
+| `{"git_head": [repo, sha]}` / `{"git_clean": repo}` | `git -C … rev-parse HEAD` / `status --porcelain` |
+| `{"http_ok": "http://127.0.0.1:…"}` | `curl -fsS -m 5 -o /dev/null` (loopback only) |
+
+When probes run:
+
+- **Postcondition probes** run once when a turn ends, and again the next time
+  the checker runs if the result was `unknown`.
+- **Invariant probes** run every `LOOM_PROBE_EVERY` (default 5m) per agent,
+  with at most `LOOM_PROBE_CONCURRENCY` per site.
+- **Preconditions** can only be checked against state recorded at turn start
+  (from the transcript), because the head learns about a turn after it has
+  begun. Live precondition probes are therefore not offered.
+
+## 4. Storage (same `events.db`)
+
+```
+runs       (run_id, agent_id, pane_key, site_id, agent_kind, session_id, transcript_path, inode, "offset",
+            skip_partial, spool_size, parse_state, title, updated,
+            spool_parsed_to, spool_transcribed_to, mapping[exact|ambiguous], started, ended)
+turns      (turn_id, run_id, seq_start, seq_end, started, ended, prompt, prompt_source,
+            outcome[done|aborted|interrupted|running], summary, cwd, git_branch,
+            permission_mode, transcribed_at, steno_job_id)
+steps      (step_id, turn_id, seq, ts, tool, target, input_clip, ok, exit_code,
+            duration_ms, error_clip)
+effects    (effect_id, step_id, seq, ts, kind, target, basename, detail)
+contracts  (contract_id, scope[step|turn|agent|site|global], scope_ref, kind[pre|post|expects|invariant],
+            clause JSON, author, backend, model, prompt_version, status, created, updated,
+            transcribed_at, steno_job_id)
+checks     (check_id, contract_id, turn_id, step_id, result, evidence_seq, reason, checked_at)
+steno_jobs (job_id, agent_id, turn_from, turn_to, backend, model, status, tokens_in,
+            tokens_out, latency_ms, rejected_clauses, error, created, finished)
+```
+
+Indexes:
+
+- `effects(kind, basename, seq)` and `effects(target)`
+- `steps(turn_id)`
+- `turns(run_id, started)`
+- `checks(result, checked_at)`
+- `contracts(scope, scope_ref, status)`
+- `turns(transcribed_at)`
+
+Each turn's goal and summary also goes into the FTS index so it can be found by
+text.
+
+## 5. Interfaces
+
+**MCP read tools (new):**
+
+| Tool | Returns |
+|---|---|
+| `agent_timeline` | turns of an agent (or all) in a time/seq range: goal, outcome, artifact count, check summary |
+| `get_turn` | one turn: prompt, steps with intents, effects, contracts, checks with evidence |
+| `list_artifacts` | effects filtered by kind, path or glob, agent, time. Answers "who last touched serve.sh". |
+| `list_violations` | failed checks, newest first |
+| `steno_status` | last batch, backlog per agent, tokens used today vs budget, errors |
+| `run_probe` | run one allowlisted probe now. Read-only, so it is available when `MCP_READONLY=true`. |
+
+`query_events_sql` can query all the new tables.
+
+**MCP write tools** (with `MCP_READONLY=false`): `set_contract` (human clause on
+a turn, agent, site or global scope), `review_contract` (accept, reject or edit
+an inferred clause), and `transcribe_now` (trigger a stenographer pass for an
+agent, still within the budget).
+
+**Web UI:**
+
+- **Side pane "Thread" tab:** one card per turn (prompt → steps with intents →
+  artifacts → ✓/✗/? per clause). Inferred clauses have accept/reject/edit
+  controls.
+- **New "Timeline" tab:** one lane per agent; marks for turns, artifacts and
+  violations; brushing selects a time range; clicking opens the turn.
+- **Status line:** stenographer backlog and today's token use.
+
+**HTTP:**
+
+- `GET /api/v1/turns`, `/api/v1/turns/{id}`, `/api/v1/artifacts`, `/api/v1/checks`
+- `POST /api/v1/contracts`, `PATCH /api/v1/contracts/{id}`
+- `GET /api/v1/steno/status`, `POST /api/v1/probes`
+
+## Tests
+
+- **Parser:** golden fixtures (redacted, synthetic) for Claude Code and Codex.
+  Cover turn segmentation, tool_use/result pairing, interrupted and aborted
+  turns, `git commit` SHA extraction, `apply_patch` paths, and a partial last
+  line.
+- **Tail:** offset advancement, truncation and rotation → new run, the 2 MB cap.
+- **Spool:** discard after transcription, the cap → `raw_dropped`, survival
+  across restarts.
+- **Stenographer:** fake OpenAI-compatible server that checks the request
+  carries no tool results (blind-to-outcome); `response_format` modes; schema
+  violations and malformed clauses rejected; triggers (N steps, T time, nothing
+  new → no request); daily budget stop; human-accepted clauses untouched by
+  re-runs.
+- **Checker:** each clause kind pass/fail/unknown, with evidence seq.
+  Invariants are checked on parse, before any stenographer pass.
+- **Probes:** allowlist only, argument validation and quoting, `ss` parsing.
+  The command runs over SSH exec, not tmux.
+- **End to end:** a real vLLM endpoint against the three live agents. Check one
+  transcribed turn on 40003 in the Thread view and through `get_turn`.
+
+## Work breakdown
+
+1. Transcript discovery and mapping, incremental tail, raw spool (no
+   discarding yet).
+2. Deterministic parser → runs, turns, steps, effects, events. Redaction.
+3. Checker plus human contracts (API, MCP `set_contract`) and invariant
+   checks on parse.
+4. Probes (allowlist, scheduler, `run_probe`).
+5. Stenographer client: triggers, blind request building, structured output,
+   budget, `steno_jobs`. Spool discarding after transcription.
+6. MCP read tools and HTTP endpoints for turns, artifacts, violations and
+   status.
+7. UI: Thread tab with review controls, Timeline tab, status line.
+8. Docs plus an end-to-end run against a real vLLM endpoint.
+
+## Decisions (from review)
+
+1. **Stenographer for the quick test:** `codex exec` against
+   `LOOM_STENOGRAPHER_HOST` / `LOOM_STENOGRAPHER_KEY` through an explicit
+   custom provider over the Responses **WebSocket** (verified; about 2× faster
+   than HTTP). The `chat` backend is available as the
+   cheaper option.
+2. **Cadence:** hourly by default (step trigger optional, off). Each
+   transcribed record stores `transcribed_at` plus the job, backend and model.
+3. **Pane identity:** `TMUX_PANE` and the tmux server pid, not
+   `pane_index`. Claude Code is mapped exactly through
+   `~/.claude/sessions/<pid>.json`. Codex is mapped through its state DB and
+   writer locks, and is `ambiguous` only when two active threads share a cwd.
+
+## Implementation corrections (steps 1–2)
+
+Found while implementing; the sections above already reflect them.
+
+1. **Sites need `python3`.** Mapping and tailing run as one read-only
+   `python3 -I` script per site per scan. It reads /proc, Claude's sessions
+   JSON, transcripts and Codex's locks, and opens `state_5.sqlite` with
+   `mode=ro`. A host without python3 is not ingested.
+2. **Claude project directory names** replace *every* non-alphanumeric
+   character with `-` (for example `_` too), not only `/`. If that file is
+   missing, the session id is looked up across all project directories.
+3. **No guessing:** ambiguous or unmapped panes get no run and are logged as
+   `transcript_mapping` events. In the live test, 40002's Codex had a writer
+   lock but no thread row or rollout yet, so it was unmapped. That is expected
+   until the first turn is written.
+4. **Pane key** = `site|socket|server_pid|%N`. The tmux server pid comes from a
+   new `SRV` discovery record. IDs: turns are `<run>:t<n>`; steps are
+   `<run>:<call_id>`.
+5. **Extra `runs` columns:** `session_id`, `title`, `spool_size` (used to cut
+   a torn append back after a crash), `skip_partial`, `parse_state` (redacted
+   parser state, so a restart resumes mid-turn) and `updated`. `offset` is a
+   keyword and must be quoted in SQL.
+6. **The read cap** (`LOOM_INGEST_MAX_BYTES`) applies per transcript per scan,
+   not per site.
+7. **Effects only on success** for file, fetch and git effects. `exec` is
+   always recorded with its exit code.
+8. **Codex details:** `permission_mode` = `approval_policy/sandbox type`;
+   `task_complete` with an error → `aborted`; web `open_page` → `fetch`.
+   The state DB's `git_sha` / `git_branch` are not stored yet.
+9. **Events share the transaction:** turn, step and effect rows and their
+   `events` rows (source `transcript`) are written in one transaction, and
+   each row stores its `seq`.
+10. **Not yet built:** contracts, checks and steno_jobs (steps 3–5), spool
+    discarding and `LOOM_RAW_MAX_MB`, and a separate FTS index for turns.
+    Prompts and summaries are already searchable through the events FTS.
+    Mapping runs on every scan, with no "only on pane change" optimisation.
