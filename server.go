@@ -168,6 +168,8 @@ type sessionView struct {
 	PaneID   string       `json:"pane_id"`
 	Tag      string       `json:"tag,omitempty"`
 	Color    string       `json:"color,omitempty"`
+	CWD      string       `json:"cwd,omitempty"`
+	Title    string       `json:"title,omitempty"`
 	Activity string       `json:"activity,omitempty"`
 	Windows  []windowView `json:"windows"`
 }
@@ -186,6 +188,8 @@ type paneView struct {
 	Agent          string `json:"agent,omitempty"`
 	Tag            string `json:"tag,omitempty"`
 	Color          string `json:"color,omitempty"`
+	CWD            string `json:"cwd,omitempty"`
+	Title          string `json:"title,omitempty"`
 	Activity       string `json:"activity,omitempty"`
 }
 
@@ -219,7 +223,7 @@ func buildSiteView(state SiteState) siteView {
 			}
 			idx, ok := seen[pane.SessionID]
 			if !ok {
-				sv.Sessions = append(sv.Sessions, sessionView{ID: targetID(state.Site.ID, remote, pane.SessionID), Name: pane.SessionName, Agent: pane.Agent, PaneID: pane.PaneID, Tag: pane.Tag, Color: pane.Color, Windows: []windowView{}})
+				sv.Sessions = append(sv.Sessions, sessionView{ID: targetID(state.Site.ID, remote, pane.SessionID), Name: pane.SessionName, Agent: pane.Agent, PaneID: pane.PaneID, Tag: pane.Tag, Color: pane.Color, CWD: pane.CWD, Title: pane.Title, Windows: []windowView{}})
 				idx = len(sv.Sessions) - 1
 				seen[pane.SessionID] = idx
 			} else if sv.Sessions[idx].Agent == "" && pane.Agent != "" {
@@ -236,7 +240,7 @@ func buildSiteView(state SiteState) siteView {
 				session.Windows = append(session.Windows, windowView{ID: pane.WindowID, Name: pane.WindowName})
 				winIdx = len(session.Windows) - 1
 			}
-			session.Windows[winIdx].Panes = append(session.Windows[winIdx].Panes, paneView{ID: pane.PaneID, WindowID: pane.WindowID, PID: pane.PanePID, CurrentCommand: pane.CurrentCommand, Agent: pane.Agent, Tag: pane.Tag, Color: pane.Color, Activity: state.Activity[activityKey(remote, pane.PaneID)].State})
+			session.Windows[winIdx].Panes = append(session.Windows[winIdx].Panes, paneView{ID: pane.PaneID, WindowID: pane.WindowID, PID: pane.PanePID, CurrentCommand: pane.CurrentCommand, Agent: pane.Agent, Tag: pane.Tag, Color: pane.Color, CWD: pane.CWD, Title: pane.Title, Activity: state.Activity[activityKey(remote, pane.PaneID)].State})
 			session.Activity = mergeActivity(session.Activity, state.Activity[activityKey(remote, pane.PaneID)].State)
 		}
 		v.Sockets = append(v.Sockets, sv)
