@@ -223,7 +223,7 @@ func mcpToolError(err error) map[string]any {
 func (s *Server) mcpInstructions() string {
 	mode := "read-only (MCP_READONLY=true): you can inspect agents, their screens, the Notes graph and the event log, but not change anything."
 	if !s.MCP.ReadOnly {
-		mode = "read-write: you can also add and review contracts (set_contract, review_contract), edit user notes, set agent tags, and send prompts to agents (send_to_agent / ask_agent). Sending text to an agent runs it in that agent's session; confirm with the user before doing so unless they asked for it."
+		mode = "read-write: you can also add and review contracts (set_contract, review_contract), run the stenographer now (transcribe_now), edit user notes, set agent tags, and send prompts to agents (send_to_agent / ask_agent). Sending text to an agent runs it in that agent's session; confirm with the user before doing so unless they asked for it."
 	}
 	return "Loom manages AI coding agents (claude, codex, ...) running in tmux on remote sites. " +
 		"Each live agent session has an agent_id (agent-<hex>), which is also its node id in the Notes graph. " +
@@ -231,7 +231,9 @@ func (s *Server) mcpInstructions() string {
 		"To work out which agent handles a topic, call find_agents and judge the returned evidence yourself: names differ " +
 		"(e.g. 'stable diffusion' vs a 'sdxl' directory), so do not rely only on the score. " +
 		"read_agent_screen shows what an agent is doing right now; query_events and query_events_sql answer what happened when, " +
-		"in head order (seq). list_violations lists failed contract checks (invariants are checked as each agent step is ingested); " +
+		"in head order (seq). agent_timeline lists an agent's turns (prompt, outcome, artifacts, check summary), get_turn shows one turn's steps, effects and " +
+		"design-by-contract record (inputs, outputs, pre/postconditions, invariants, errors) with checks, list_artifacts answers who touched a file. " +
+		"steno_status shows the stenographer (contract inference) backlog and token budget. list_violations lists failed contract checks (invariants are checked as each agent step is ingested); " +
 		"run_probe runs an allowlisted read-only probe (file, port, process, git, loopback HTTP) on an agent's site. This server is " + mode
 }
 

@@ -1,6 +1,6 @@
 # Spec: agent trajectories, the stenographer, and design-by-contract records
 
-Status: **approved; steps 1–5 implemented** (see "Implementation corrections" at the end). Branch `feat/notes-cwd-mcp`, building on
+Status: **approved; steps 1–6 implemented** (see "Implementation corrections" at the end). Branch `feat/notes-cwd-mcp`, building on
 [notes-mcp-spec.md](notes-mcp-spec.md) and [mcp.md](mcp.md).
 
 ## Goal
@@ -646,3 +646,61 @@ Found while implementing; the sections above already reflect them.
     {"agent_id", "max_turns"?}` (waits for the jobs), MCP `steno_status`
     (read) and `transcribe_now` (write, `agent_id`, `max_turns`). The status
     never shows the host or key.
+
+## Implementation corrections (step 6: interfaces for trajectories)
+
+1. **Turn titles are deterministic**: the first line of the prompt (clipped to
+   120 bytes), else the run's native session title (Claude `ai-title`, Codex
+   thread title), which is also returned as `session_title`.
+2. **`GET /api/v1/turns`** (`loom.turns.v1`) and MCP **`agent_timeline`**:
+   filters `agent_id`, `site_id`, `run_id`, `outcome`, `since`/`until` (on
+   `started`, RFC 3339), `after_seq`/`before_seq` (on `seq_start`),
+   `untranscribed`, `limit` (50, max 500), `order` (`desc` default). Each turn:
+   `turn_id, run_id, agent_id, site_id, agent_kind, title, session_title,
+   prompt (≤300 B), prompt_source, outcome, started, ended, seq_start,
+   seq_end, cwd, git_branch, steps, effects, artifacts (non-exec effects),
+   contracts (not rejected), checks {pass, fail, unknown}, transcribed_at,
+   steno_job_id`.
+3. **`GET /api/v1/turns/{id}`** (`loom.turn.v1`) and MCP **`get_turn`**:
+   `{turn: <summary, full prompt>, permission_mode, summary (the agent's
+   final message, for humans only — never sent to the stenographer),
+   prev_turn_id, next_turn_id, contract: <DbC>, steps: [{step_id, seq, ts,
+   tool, target, input, ok, exit_code, duration_ms, error, effects: [...],
+   contract: <DbC>}], standing: [<item>], checks {pass, fail, unknown},
+   descriptive}`. `<DbC>` = `{inputs, outputs, preconditions,
+   postconditions, invariants, errors[, expects]}` of items `{contract_id,
+   scope, scope_ref, kind, text, clause|null, note, status, author, result,
+   reason, evidence_seq, evidence {seq, ts, kind, text}, checked_at,
+   detail}`. `result` is the check's `pass|fail|unknown`, `n/a` for a
+   descriptive (clause-less) or rejected item, `pending_review` for an
+   inferred invariant. `standing` = agent/site/global contracts that have a
+   check on this turn.
+4. **`GET /api/v1/artifacts`** (`loom.artifacts.v1`) and MCP
+   **`list_artifacts`**: newest first by seq; filters `kind` (repeatable or
+   comma-separated; MCP `kind`/`kinds`), `path`, `agent_id`, `site_id`,
+   `turn_id`, `since`/`until` (on the effect's ts), `limit` (50, max 1000).
+   `path` uses the clause path semantics (`matchPath`: no slash → file name,
+   relative and `$cwd` → the turn's cwd, `**`, trailing `/`) after a SQL
+   `GLOB` prefilter on the basename (at most 20,000 candidate rows); a path
+   filter defaults to `file_write`/`file_edit`. Each artifact: `effect_id,
+   seq, ts, kind, target, basename, detail, step_id, tool, turn_id,
+   turn_title, run_id, agent_id, site_id, agent_kind, cwd`.
+5. **New indexes** `effects(step_id)` and `effects(ts)`. `query_events_sql`
+   documents all trajectory tables, including `steno_jobs` and the new
+   columns.
+6. **File modes.** `events.db`, `-wal` and `-shm` are created/chmodded
+   `0600` on open (SQLite creates `-wal`/`-shm` with the database file's
+   mode), like `notes.json`.
+7. **Live check (2026-12-17, local head, real endpoint, claude agent on
+   bmc-40003, two turns with 4 steps).** codex backend (local codex 0.172,
+   WebSocket): one window of 2 turns, est. 2,210 input tokens, **15,580
+   tokens used**, 26.6 s; 28 items stored (14 descriptive, the rest with
+   clauses), 0 rejected; the 4 step `command_ran` outputs passed with
+   evidence seqs; suggested `file_unchanged $cwd/**` invariants are
+   `pending_review`; `transcribed_at` set; the run's whole 247 KB spool was
+   discarded (`raw_discarded {0, 247137}`, header-only file left). chat
+   backend: re-transcribed the short turn after a reviewer accepted one of its
+   items: **2,409 tokens** (2,081 in / 328 out), 6.7 s; the accepted item was
+   kept, the other inferred ones replaced. Neither the key nor the host
+   appear in the database or logs. The production container's codex reports
+   `codex-cli 0.172.0`.
