@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -25,6 +26,7 @@ func main() {
 	listen := flag.String("listen", "0.0.0.0:4567", "HTTP listen address")
 	dataDir := flag.String("data-dir", os.Getenv("LOOM_DATA_DIR"), "directory for the Notes graph and agent log (env LOOM_DATA_DIR; empty keeps them in memory)")
 	mcpEnabled := flag.Bool("mcp", envBool("LOOM_MCP", true), "serve the MCP endpoint at /mcp (env LOOM_MCP)")
+	ingestEnabled := flag.Bool("ingest", envBool("LOOM_INGEST", true), "tail agent transcripts into runs/turns/steps/effects (env LOOM_INGEST)")
 	mcpReadOnly := flag.Bool("mcp-readonly", envBool("MCP_READONLY", true), "MCP clients may only read; set false to allow note edits and sending prompts to agents (env MCP_READONLY)")
 	flag.Parse()
 	cfg, err := loom.LoadConfig(*configPath)
@@ -75,6 +77,20 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	manager.Start(ctx)
+	if *ingestEnabled {
+		spoolDir := ""
+		if *dataDir != "" {
+			spoolDir = filepath.Join(*dataDir, "raw")
+		}
+		ingestor, err := loom.NewIngestor(manager, events, loom.IngestOptions{SpoolDir: spoolDir, MaxBytes: envInt64("LOOM_INGEST_MAX_BYTES", 0), Redact: envBool("LOOM_REDACT", true), Logger: logger, Notify: server.NotifyNotes})
+		if err != nil {
+			logger.Error("ingest initialization failed", "error", err)
+			os.Exit(2)
+		}
+		ingestor.Start(ctx)
+		defer ingestor.Close()
+		logger.Info("transcript ingest enabled", "spool", spoolDir)
+	}
 	go server.Run(ctx)
 	httpServer := &http.Server{Addr: *listen, Handler: server.Handler(), ReadHeaderTimeout: 5 * time.Second}
 	go func() {
@@ -89,6 +105,14 @@ func main() {
 		logger.Error("http server stopped", "error", err)
 		os.Exit(1)
 	}
+}
+
+// envInt64 reads an integer environment variable, falling back to def.
+func envInt64(name string, def int64) int64 {
+	if v, err := strconv.ParseInt(strings.TrimSpace(os.Getenv(name)), 10, 64); err == nil {
+		return v
+	}
+	return def
 }
 
 // envBool reads a boolean environment variable, falling back to def when it is
