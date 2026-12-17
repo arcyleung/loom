@@ -134,6 +134,11 @@ func OpenEventLog(path string) (*EventLog, error) {
 	} else if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, fmt.Errorf("create event log dir: %w", err)
 	}
+	// The log holds prompts and commands: keep it private like notes.json.
+	// SQLite creates -wal and -shm with the database file's mode.
+	if err := restrictDBFiles(path, true); err != nil {
+		return nil, err
+	}
 	dsn := func(extra string) string {
 		q := url.Values{}
 		q.Add("_pragma", "busy_timeout(5000)")
@@ -149,9 +154,17 @@ func OpenEventLog(path string) (*EventLog, error) {
 		return nil, fmt.Errorf("open event log: %w", err)
 	}
 	w.SetMaxOpenConns(1)
-	if _, err := w.Exec(eventsSchema + trajectorySchema + contractsSchema); err != nil {
+	if _, err := w.Exec(eventsSchema + trajectorySchema + contractsSchema + stenoSchema); err != nil {
 		_ = w.Close()
 		return nil, fmt.Errorf("init event log schema: %w", err)
+	}
+	if err := migrateColumns(w); err != nil {
+		_ = w.Close()
+		return nil, fmt.Errorf("migrate event log schema: %w", err)
+	}
+	if err := restrictDBFiles(path, false); err != nil {
+		_ = w.Close()
+		return nil, err
 	}
 	// query_only makes every reader connection refuse writes, which is what
 	// lets the ad-hoc SQL tool accept arbitrary SELECTs safely.
@@ -163,6 +176,24 @@ func OpenEventLog(path string) (*EventLog, error) {
 	r.SetMaxOpenConns(4)
 	l.w, l.r = w, r
 	return l, nil
+}
+
+// restrictDBFiles makes the database file (created empty if create is set)
+// and its -wal/-shm companions mode 0600.
+func restrictDBFiles(path string, create bool) error {
+	if create {
+		f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+		if err != nil {
+			return fmt.Errorf("create event log: %w", err)
+		}
+		_ = f.Close()
+	}
+	for _, p := range []string{path, path + "-wal", path + "-shm"} {
+		if err := os.Chmod(p, 0o600); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("restrict %s: %w", filepath.Base(p), err)
+		}
+	}
+	return nil
 }
 
 func (l *EventLog) Close() error {

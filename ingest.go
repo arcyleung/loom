@@ -25,6 +25,7 @@ const (
 	EventTranscriptMapping = "transcript_mapping"
 
 	defaultIngestMaxBytes = 2 << 20
+	defaultRawMaxBytes    = 256 << 20
 	ingestTimeout         = 45 * time.Second
 )
 
@@ -40,7 +41,11 @@ type IngestOptions struct {
 	// Redact replaces secret-looking strings before anything reaches SQLite
 	// (LOOM_REDACT, default true).
 	Redact bool
-	Logger *slog.Logger
+	// RawMaxBytes caps the raw spool kept per run (LOOM_RAW_MAX_MB, default
+	// 256 MB; negative disables the cap). Beyond it the oldest parsed bytes
+	// are dropped and logged as raw_dropped.
+	RawMaxBytes int64
+	Logger      *slog.Logger
 	// Notify is called after new events were written (e.g. to wake Notes
 	// viewers).
 	Notify func()
@@ -67,6 +72,7 @@ type Ingestor struct {
 	spool    *Spool
 	tempDir  string
 	maxBytes int64
+	rawMax   int64
 	interval time.Duration
 	redact   bool
 	logger   *slog.Logger
@@ -81,10 +87,13 @@ type Ingestor struct {
 }
 
 func NewIngestor(m *Manager, l *EventLog, opts IngestOptions) (*Ingestor, error) {
-	i := &Ingestor{log: l, mgr: m, runner: m.runner, maxBytes: opts.MaxBytes, interval: opts.Interval, redact: opts.Redact, logger: opts.Logger, notify: opts.Notify,
+	i := &Ingestor{log: l, mgr: m, runner: m.runner, maxBytes: opts.MaxBytes, rawMax: opts.RawMaxBytes, interval: opts.Interval, redact: opts.Redact, logger: opts.Logger, notify: opts.Notify,
 		runs: map[string]*Run{}, busy: map[string]bool{}, mappings: map[string]PaneMapping{}, lastErr: map[string]string{}}
 	if i.maxBytes <= 0 {
 		i.maxBytes = defaultIngestMaxBytes
+	}
+	if i.rawMax == 0 {
+		i.rawMax = defaultRawMaxBytes
 	}
 	if i.interval <= 0 {
 		i.interval = m.scanInterval
@@ -453,7 +462,43 @@ func (i *Ingestor) applyChunk(ctx context.Context, site Site, c fileChunk, run *
 		delete(i.runs, run.RunID)
 	}
 	i.mu.Unlock()
+	if err := i.enforceRawCap(ctx, run); err != nil {
+		i.logger.Warn("ingest: raw spool cap failed", "site", site.ID, "run", run.RunID, "error", err)
+	}
 	return wrote, nil
+}
+
+// Spool returns the raw spool (the stenographer discards transcribed ranges).
+func (i *Ingestor) Spool() *Spool { return i.spool }
+
+// enforceRawCap drops the oldest parsed bytes of a run's spool beyond the
+// LOOM_RAW_MAX_MB cap (cut at a line boundary, never past the parse
+// watermark) and logs raw_dropped. The deterministic records stay; the
+// stenographer builds its requests from them, not from the raw bytes.
+func (i *Ingestor) enforceRawCap(ctx context.Context, run *Run) error {
+	if i.rawMax < 0 {
+		return nil
+	}
+	size, base, err := i.spool.Extent(run.SiteID, run.RunID)
+	if err != nil || size-base <= i.rawMax {
+		return err
+	}
+	target := min(size-i.rawMax, run.ParsedTo)
+	if target <= base {
+		return nil
+	}
+	cut, err := i.spool.lineBoundaryAfter(run.SiteID, run.RunID, target, run.ParsedTo)
+	if err != nil {
+		return err
+	}
+	from, to, err := i.spool.Discard(run.SiteID, run.RunID, cut)
+	if err != nil || to <= from {
+		return err
+	}
+	i.logger.Warn("ingest: raw spool over cap; dropped oldest bytes", "site", run.SiteID, "run", run.RunID, "from", from, "to", to, "cap", i.rawMax)
+	_, err = i.log.Append(ctx, Event{SiteID: run.SiteID, AgentID: run.AgentID, PaneID: paneIDFromKey(run.PaneKey), Kind: EventRawDropped, Source: "ingest",
+		Text: fmt.Sprintf("dropped %d raw bytes over the %d MB cap", to-from, i.rawMax>>20), Attrs: map[string]any{"run_id": run.RunID, "from": from, "to": to}})
+	return err
 }
 
 // commitRun saves a run without new bytes (e.g. to end it).
@@ -498,6 +543,7 @@ func (i *Ingestor) parseRun(ctx context.Context, tx *sql.Tx, ins *eventInserter,
 		}
 	}
 	p := newTrajParser(run.RunID, run.AgentKind, &st, i.redact)
+	p.base = run.ParsedTo
 	p.parse(data)
 	n, err := applyTrajOps(ctx, tx, ins, run, p.ops)
 	if err != nil {

@@ -1,6 +1,6 @@
 # Spec: agent trajectories, the stenographer, and design-by-contract records
 
-Status: **approved; steps 1–4 implemented** (see "Implementation corrections" at the end). Branch `feat/notes-cwd-mcp`, building on
+Status: **approved; steps 1–5 implemented** (see "Implementation corrections" at the end). Branch `feat/notes-cwd-mcp`, building on
 [notes-mcp-spec.md](notes-mcp-spec.md) and [mcp.md](mcp.md).
 
 ## Goal
@@ -192,23 +192,37 @@ outcomes**:
   clipped input (command, file path, URL). It also gets the previous turn's
   contract for continuity, and the active human-authored invariants.
 - **Withheld:** tool results, exit codes, outputs, the agent's final message.
-- **Output (JSON schema enforced):**
+- **Output (JSON schema enforced): classical design-by-contract records**,
+  the same structure at turn level and at step level:
 
 ```json
 {
-  "turn": {
+  "turns": [ {
     "turn_id": "…",
-    "goal": "one sentence: what the user wanted",
-    "preconditions": [<clause>],
-    "postconditions": [<clause>],
-    "category": "build|debug|deploy|refactor|research|ops|other"
-  },
-  "steps": [
-    {"step_id": "…", "intent": "why this step", "expects": [<clause>]}
-  ],
-  "invariants_suggested": [<clause>]
+    "contract": <Contract>,
+    "steps": [ {"step_id": "…", "contract": <Contract>} ]
+  } ]
 }
+Contract = {
+  "inputs":         [Item],  // what it consumes: files/paths read, arguments, env, services
+  "outputs":        [Item],  // what it should produce: artifacts, files, commits, exit status
+  "preconditions":  [Item],  // must hold before (e.g. branch, file exists)
+  "postconditions": [Item],  // must hold after
+  "invariants":     [Item],  // must hold throughout (writes under cwd, no force-push)
+  "errors":         [Item]   // anticipated error conditions and how they should surface
+}
+Item = {"text": "<one-line statement>", "clause": "<one clause as JSON object text>" | null}
 ```
+
+  `text` is always required. `clause` is optional and only from the clause
+  vocabulary below; an item with a clause is checked, an item without one is
+  descriptive (stored and returned, never checked). In strict structured
+  output the clause travels as a JSON *string* (one-key objects of varying
+  shape cannot be expressed in strict mode); Loom parses and validates it.
+  Fields map to contract kinds `input`, `output`, `pre`, `post`,
+  `invariant`, `error`. There is no LLM goal, intent or category: a turn's
+  display title is deterministic (first line of the prompt, else the native
+  session title).
 
 Because results are withheld, requests are also much smaller, often 5–10×
 fewer tokens than the raw trajectory.
@@ -231,6 +245,19 @@ when written.
 | `{"min_effects": {"git_commit": 1}}` / `{"max_effects": {"git_push": 0}}` | effects |
 | `{"branch_is": "main"}` | turn preconditions (recorded) |
 | `{"probe": {...}}` | live probe, see below |
+
+Which clauses each contract kind may carry (an item may always have no
+clause):
+
+| Kind | Scopes | Clauses |
+|---|---|---|
+| `input` | turn, step | `branch_is` (checked against state recorded at turn start) |
+| `pre` | turn, step | `branch_is` |
+| `output` | turn, step | any but `branch_is`; judged like a postcondition |
+| `post` | turn, step, and standing agent/site/global | any but `branch_is` |
+| `invariant` | turn, step, agent, site, global | `file_unchanged`, `writes_within`, `no_command`, `max_effects`; `probe` only at agent/site/global |
+| `error` | turn, step | any but `branch_is` and `probe`; judged like a postcondition at the end of the turn/step |
+| `expects` (legacy) | step | like `post` |
 
 The stenographer may only emit clauses from this list. If it emits a malformed
 clause, that clause is dropped and counted in the job's `rejected_clauses`.
@@ -293,8 +320,8 @@ turns      (turn_id, run_id, seq_start, seq_end, started, ended, prompt, prompt_
 steps      (step_id, turn_id, seq, ts, tool, target, input_clip, ok, exit_code,
             duration_ms, error_clip)
 effects    (effect_id, step_id, seq, ts, kind, target, basename, detail)
-contracts  (contract_id, scope[step|turn|agent|site|global], scope_ref, kind[pre|post|expects|invariant],
-            clause JSON, author, backend, model, prompt_version, status, created, updated,
+contracts  (contract_id, scope[step|turn|agent|site|global], scope_ref, turn_id,
+            kind[input|output|pre|post|invariant|error|expects], text, clause JSON or '' (descriptive), note, author, backend, model, prompt_version, status, created, updated,
             transcribed_at, steno_job_id)
 checks     (check_id, contract_id, turn_id, step_id, result, evidence_seq, reason, checked_at)
 steno_jobs (job_id, agent_id, turn_from, turn_to, backend, model, status, tokens_in,
@@ -525,3 +552,97 @@ Found while implementing; the sections above already reflect them.
    only), or `{"contract_id", "agent_id"?, "turn_id"?}` to re-run a probe
    contract and update its check. Ad-hoc runs are logged as `probe` events but
    are not checks.
+
+## Implementation corrections (step 5: stenographer)
+
+1. **Requests come from SQLite, not the raw spool.** The parsed rows already
+   hold everything a blind request may contain (prompt, cwd, branch,
+   permission mode, run title, each step's tool, target and clipped input).
+   Queries never select `steps.ok/exit_code/duration_ms/error_clip` or
+   `turns.summary`. Consequence: the `LOOM_RAW_MAX_MB` cap (`raw_dropped`)
+   loses no contract inference.
+2. **What is sent.** Only *finished* turns (outcome not `running`, or the run
+   ended) with `transcribed_at IS NULL`, oldest first, per agent. One request
+   (a *window*) carries as many consecutive turns as fit
+   `LOOM_STENOGRAPHER_MAX_INPUT_TOKENS` (system prompt + JSON payload, bytes ÷
+   3.5); windows split at turn boundaries, and a single oversized turn is sent
+   with its later steps omitted (`steps_omitted`). At most 6 windows per agent
+   per pass; the rest waits for the next pass. The payload has `agent`,
+   `active_human_contracts` (accepted/edited `invariant` and standing `post`
+   contracts of global, the agent's site and the agent), `previous_turn`
+   (last transcribed turn's prompt and its post/output items) and `turns` (turn_id,
+   started, prompt, prompt_source if not terminal, `observed_preconditions`,
+   `native_hints.session_title` = Claude `ai-title` / Codex thread title, and
+   steps). Everything is redacted again before sending.
+3. **Output schema: classical DbC (changed during step 5 at the user's
+   request).** The original turn `goal`/`category`/`pre`/`post`, step
+   `intent`/`expects` and `invariants_suggested` were replaced by one
+   six-field contract (`inputs`, `outputs`, `preconditions`,
+   `postconditions`, `invariants`, `errors`) per turn and per step, each item
+   `{text, clause|null}` (see "Avoiding hindsight contracts"). Clause values
+   are JSON object *text* because strict structured output cannot express
+   one-key objects of varying shape. A reply that is not JSON, misses a field
+   (including an item's `clause` key), has an extra field or a wrong type fails
+   the job (nothing written; tokens still counted). A clause string that is not
+   a JSON object, an unknown or malformed clause, or a clause the kind does not
+   allow is counted in `steno_jobs.rejected_clauses` and the item is kept as a
+   descriptive one (its text survives). Items for step ids not in that turn
+   are rejected. Turns the model leaves out are still marked transcribed (no
+   contracts; the job's `error` says how many) so they are not re-sent every
+   hour.
+4. **Kinds and writes.** New contract kinds `input`, `output`, `error` (plus
+   `pre`, `post`, `invariant`; `expects` stays for existing step contracts).
+   Turn and step scopes accept all six, for humans too (`POST
+   /api/v1/contracts`, `set_contract`); agent/site/global keep `invariant` and
+   `post`. `contracts.text` (new column) holds the statement; `clause` is ''
+   for a descriptive item, which the checker skips (no checks row; the
+   interfaces show it as `n/a`). `PATCH` and `review_contract` also take
+   `text`, and `clause: null` makes a contract descriptive. One transaction
+   per window: per turn `ReplaceInferred` with the turn's and its steps'
+   items. Stenographer invariants are stored at the turn/step scope they were
+   written for (not agent scope as first planned), status `inferred`, not
+   enforced until reviewed. Then `turns.transcribed_at`, `steno_job_id`, and
+   one `transcribed` event per turn. Author `stenographer:<model>:steno-v1`.
+   Dedup against reviewed/human/rejected rows uses (scope, ref, kind, clause),
+   or the text for descriptive items.
+5. **Triggers.** A scheduler tick every minute (or `EVERY` if shorter). An
+   agent is due when `EVERY` has passed since its last pass (in memory; after a
+   restart its newest `steno_jobs.created`; for an agent never transcribed, the
+   stenographer's start, so a deployment does not fire every agent at once), or
+   when `EVERY_STEPS` > 0 and its finished untranscribed turns hold at least
+   that many steps. Running turns' steps do not count. Agents are transcribed
+   in parallel, windows of one agent in order; `CONCURRENCY` bounds requests
+   in flight across the head.
+6. **Budget.** Usage is `sum(steno_jobs.tokens_total)` since UTC midnight
+   (survives restarts). A window is not sent if usage ≥ budget or usage + its
+   estimate (+10k for codex overhead) would exceed it; status is then
+   `budget_exhausted` until the next UTC day.
+7. **`steno_jobs`** also has `site_id`, `turns`, `steps`, `cause`
+   (`schedule` | `transcribe_now`), `prompt_version`, `est_tokens`,
+   `tokens_total`, `inserted`, `skipped`; status `running` | `done` | `error`.
+8. **Backends.** `codex`: the verified command (custom provider `steno`,
+   `base_url` TOML-quoted, `env_key=LOOM_STENOGRAPHER_KEY`, `wire_api=responses`,
+   `supports_websockets=$LOOM_STENOGRAPHER_WEBSOCKET`) run in an empty temp
+   working directory with a private temp `CODEX_HOME` (and `HOME`), removed
+   after the call. Its environment is an allowlist (PATH, locale, CA and proxy
+   variables) plus the key, so `LOOM_TOKEN` and other secrets are not
+   inherited; the key is never on the command line. Prompts over 96 KiB go
+   through stdin (`-`). Usage is parsed from codex's `tokens used` line.
+   `chat`: `POST {HOST}/chat/completions`, `Authorization: Bearer`,
+   `response_format: {type: json_schema, json_schema: {name: loom_stenographer,
+   strict: true, schema}}`, usage from `usage`. The key and the host are
+   redacted from every stored or logged error. If the codex binary is missing
+   the stenographer is disabled with an error log; Loom keeps running.
+9. **Spool discarding.** Each turn records `turns.spool_start` (logical spool
+   offset of the line that started it). After a window commits, each touched
+   run's `spool_transcribed_to` moves to the `spool_start` of its first
+   untranscribed turn (or `spool_parsed_to`), and the spool is discarded up to
+   there (`raw_discarded {run_id, from, to}`). Offsets stay logical: a
+   compacted spool file starts with a fixed-size `#loom-spool base=<n>` header
+   and is rewritten via a temp file + rename. The `LOOM_RAW_MAX_MB` cap (default
+   256, `0` disables) is enforced after each ingest of a run: the oldest parsed
+   bytes are dropped at a line boundary (`raw_dropped`).
+10. **Interfaces.** `GET /api/v1/steno/status`, `POST /api/v1/steno/transcribe
+    {"agent_id", "max_turns"?}` (waits for the jobs), MCP `steno_status`
+    (read) and `transcribe_now` (write, `agent_id`, `max_turns`). The status
+    never shows the host or key.

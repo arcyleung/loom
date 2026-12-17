@@ -56,7 +56,10 @@ type turnState struct {
 	PermissionMode string    `json:"permission_mode,omitempty"`
 	Summary        string    `json:"summary,omitempty"`
 	Interrupted    bool      `json:"interrupted,omitempty"`
-	promptRaw      string    // unredacted, only for matching logged sends; never stored
+	// SpoolStart is the logical spool offset of the line that started the
+	// turn, so the spool can be discarded up to the first untranscribed turn.
+	SpoolStart int64  `json:"spool_start,omitempty"`
+	promptRaw  string // unredacted, only for matching logged sends; never stored
 }
 
 type pendingStep struct {
@@ -108,6 +111,9 @@ type trajParser struct {
 	redact bool
 	ops    []trajOp
 	title  string
+	// base is the logical spool offset of the data being parsed; cur is the
+	// offset of the current line.
+	base, cur int64
 }
 
 func newTrajParser(runID, agent string, st *parseState, redact bool) *trajParser {
@@ -127,7 +133,10 @@ func (p *trajParser) clean(s string, n int) string {
 // parse handles complete lines; malformed lines (e.g. a torn write) are
 // skipped.
 func (p *trajParser) parse(data []byte) {
+	off := p.base
 	for _, line := range bytes.Split(data, []byte("\n")) {
+		p.cur = off
+		off += int64(len(line)) + 1
 		line = bytes.TrimSpace(line)
 		if len(line) == 0 || line[0] != '{' {
 			continue
@@ -148,7 +157,7 @@ func (p *trajParser) parse(data []byte) {
 
 func (p *trajParser) startTurn(native string, ts time.Time) *turnState {
 	p.st.Count++
-	t := &turnState{ID: fmt.Sprintf("%s:t%d", p.runID, p.st.Count), Native: native, Started: ts, CWD: p.st.CWD}
+	t := &turnState{ID: fmt.Sprintf("%s:t%d", p.runID, p.st.Count), Native: native, Started: ts, CWD: p.st.CWD, SpoolStart: p.cur}
 	// Results for tool calls of earlier turns will not come any more.
 	p.st.Pending = map[string]*pendingStep{}
 	p.st.Turn = t

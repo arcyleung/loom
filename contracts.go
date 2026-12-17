@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS contracts (
   turn_id        TEXT NOT NULL DEFAULT '',
   kind           TEXT NOT NULL,
   clause         TEXT NOT NULL,
+  text           TEXT NOT NULL DEFAULT '',
   note           TEXT NOT NULL DEFAULT '',
   author         TEXT NOT NULL,
   backend        TEXT,
@@ -73,8 +74,11 @@ const (
 
 	KindPre       = "pre"
 	KindPost      = "post"
-	KindExpects   = "expects"
+	KindExpects   = "expects" // legacy step expectation; behaves like post
 	KindInvariant = "invariant"
+	KindInput     = "input"
+	KindOutput    = "output"
+	KindError     = "error"
 
 	StatusInferred = "inferred"
 	StatusAccepted = "accepted"
@@ -111,6 +115,7 @@ const (
 	maxClauseString = 1024
 	maxClauseBytes  = 4096
 	maxContractNote = 500
+	maxContractText = 500
 )
 
 // Clause is one validated predicate.
@@ -203,6 +208,15 @@ func ParseClause(raw json.RawMessage) (Clause, error) {
 	return c, nil
 }
 
+// canonicalClause is the stored form of a validated clause ("" for none).
+func canonicalClause(c Clause) json.RawMessage {
+	if c.Kind == "" {
+		return nil
+	}
+	b, _ := json.Marshal(c)
+	return b
+}
+
 // MarshalJSON writes the canonical clause.
 func (c Clause) MarshalJSON() ([]byte, error) {
 	var arg any
@@ -218,14 +232,21 @@ func (c Clause) MarshalJSON() ([]byte, error) {
 }
 
 // clauseAllowed says which clause kinds make sense for which contract kinds.
-// Preconditions can only be checked against state recorded at turn start, so
-// only branch_is (no live probes). Invariants must hold on every turn, so
-// "must happen" clauses are refused there.
+// Preconditions and inputs can only be checked against state recorded at
+// turn start, so only branch_is (no live probes). Invariants must hold
+// throughout, so "must happen" clauses are refused there. Outputs behave like
+// postconditions. Errors are mostly descriptive; a clause there is judged
+// like a postcondition (e.g. no_command "git push" when tests fail), without
+// probes.
 func clauseAllowed(contractKind, clauseKind string) error {
 	switch contractKind {
-	case KindPre:
+	case KindPre, KindInput:
 		if clauseKind != ClauseBranchIs {
-			return fmt.Errorf("preconditions can only use branch_is (state recorded at turn start)")
+			return fmt.Errorf("%s clauses can only use branch_is (state recorded at turn start)", contractKind)
+		}
+	case KindError:
+		if clauseKind == ClauseBranchIs || clauseKind == ClauseProbe {
+			return fmt.Errorf("error clauses cannot use branch_is or probe")
 		}
 	case KindInvariant:
 		switch clauseKind {
@@ -233,7 +254,7 @@ func clauseAllowed(contractKind, clauseKind string) error {
 		default:
 			return fmt.Errorf("invariants can use file_unchanged, writes_within, no_command, max_effects or probe, not %s", clauseKind)
 		}
-	case KindPost, KindExpects:
+	case KindPost, KindExpects, KindOutput:
 		if clauseKind == ClauseBranchIs {
 			return fmt.Errorf("branch_is is only checked as a precondition")
 		}
@@ -244,9 +265,11 @@ func clauseAllowed(contractKind, clauseKind string) error {
 // scopeKinds lists the contract kinds each scope accepts. Agent, site and
 // global post contracts are standing postconditions: they apply to every turn
 // of the matching agents that ends after the contract was created.
+// Turns and steps take the six design-by-contract kinds (input, output,
+// pre, post, invariant, error); steps also keep the legacy expects.
 var scopeKinds = map[string][]string{
-	ScopeStep:   {KindExpects},
-	ScopeTurn:   {KindPre, KindPost},
+	ScopeStep:   {KindInput, KindOutput, KindPre, KindPost, KindInvariant, KindError, KindExpects},
+	ScopeTurn:   {KindInput, KindOutput, KindPre, KindPost, KindInvariant, KindError},
 	ScopeAgent:  {KindInvariant, KindPost},
 	ScopeSite:   {KindInvariant, KindPost},
 	ScopeGlobal: {KindInvariant, KindPost},
@@ -259,7 +282,8 @@ type Contract struct {
 	ScopeRef      string          `json:"scope_ref,omitempty"`
 	TurnID        string          `json:"turn_id,omitempty"`
 	Kind          string          `json:"kind"`
-	Clause        json.RawMessage `json:"clause"`
+	Text          string          `json:"text,omitempty"`
+	Clause        json.RawMessage `json:"clause"` // null for a descriptive item
 	Note          string          `json:"note,omitempty"`
 	Author        string          `json:"author"`
 	Status        string          `json:"status"`
@@ -276,12 +300,22 @@ type Contract struct {
 }
 
 // ContractInput is a new contract before it is stored.
+// Text is the one-line human-readable statement; Clause is optional (a
+// contract with only text is descriptive and never checked), but at least one
+// of them is required.
 type ContractInput struct {
 	Scope    string          `json:"scope"`
 	ScopeRef string          `json:"scope_ref"`
 	Kind     string          `json:"kind"`
+	Text     string          `json:"text,omitempty"`
 	Clause   json.RawMessage `json:"clause"`
 	Note     string          `json:"note,omitempty"`
+}
+
+// hasClause reports a non-empty, non-null clause.
+func hasClause(raw json.RawMessage) bool {
+	t := strings.TrimSpace(string(raw))
+	return t != "" && t != "null"
 }
 
 // StenoMeta identifies the stenographer job that inferred contracts.
@@ -328,15 +362,24 @@ func validateContract(ctx context.Context, q interface {
 	if len(in.Note) > maxContractNote || hasControl(strings.ReplaceAll(in.Note, "\n", " ")) {
 		return Clause{}, "", fmt.Errorf("note must be at most %d bytes of text", maxContractNote)
 	}
-	if len(in.Clause) == 0 {
-		return Clause{}, "", fmt.Errorf("clause is required")
+	text := strings.TrimSpace(in.Text)
+	if len(text) > maxContractText || hasControl(text) {
+		return Clause{}, "", fmt.Errorf("text must be one line of at most %d bytes", maxContractText)
 	}
-	c, err := ParseClause(in.Clause)
-	if err != nil {
-		return c, "", err
-	}
-	if err := clauseAllowed(in.Kind, c.Kind); err != nil {
-		return c, "", err
+	var c Clause
+	if hasClause(in.Clause) {
+		var err error
+		if c, err = ParseClause(in.Clause); err != nil {
+			return c, "", err
+		}
+		if err := clauseAllowed(in.Kind, c.Kind); err != nil {
+			return c, "", err
+		}
+		if c.Kind == ClauseProbe && in.Kind == KindInvariant && (in.Scope == ScopeTurn || in.Scope == ScopeStep) {
+			return c, "", fmt.Errorf("probe invariants run per agent: use an agent, site or global scope")
+		}
+	} else if text == "" {
+		return c, "", fmt.Errorf("a contract needs text, a clause, or both")
 	}
 	turnID := ""
 	switch in.Scope {
@@ -373,18 +416,20 @@ func containsString(list []string, s string) bool {
 	return false
 }
 
-const contractColumns = `contract_id, scope, scope_ref, turn_id, kind, clause, note, author, status, reviewed_by, coalesce(backend,''), coalesce(model,''), coalesce(prompt_version,''), coalesce(transcribed_at,''), coalesce(steno_job_id,''), created, created_seq, updated`
+const contractColumns = `contract_id, scope, scope_ref, turn_id, kind, clause, text, note, author, status, reviewed_by, coalesce(backend,''), coalesce(model,''), coalesce(prompt_version,''), coalesce(transcribed_at,''), coalesce(steno_job_id,''), created, created_seq, updated`
 
 type rowScanner interface{ Scan(...any) error }
 
 func scanContract(r rowScanner) (Contract, error) {
 	var c Contract
 	var clause, transcribed, created, updated string
-	if err := r.Scan(&c.ID, &c.Scope, &c.ScopeRef, &c.TurnID, &c.Kind, &clause, &c.Note, &c.Author, &c.Status, &c.ReviewedBy, &c.Backend, &c.Model, &c.PromptVersion, &transcribed, &c.StenoJobID, &created, &c.CreatedSeq, &updated); err != nil {
+	if err := r.Scan(&c.ID, &c.Scope, &c.ScopeRef, &c.TurnID, &c.Kind, &clause, &c.Text, &c.Note, &c.Author, &c.Status, &c.ReviewedBy, &c.Backend, &c.Model, &c.PromptVersion, &transcribed, &c.StenoJobID, &created, &c.CreatedSeq, &updated); err != nil {
 		return c, err
 	}
-	c.Clause = json.RawMessage(clause)
-	c.clause, _ = ParseClause(c.Clause)
+	if clause != "" {
+		c.Clause = json.RawMessage(clause)
+		c.clause, _ = ParseClause(c.Clause)
+	}
 	if transcribed != "" {
 		t, _ := time.Parse(tsLayout, transcribed)
 		c.TranscribedAt = &t
@@ -402,9 +447,9 @@ func insertContractTx(ctx context.Context, tx *sql.Tx, c Contract, meta *StenoMe
 	}
 	// created_seq is the head order at creation: standing contracts only
 	// judge turns that end after it.
-	_, err := tx.ExecContext(ctx, `INSERT INTO contracts (contract_id, scope, scope_ref, turn_id, kind, clause, note, author, backend, model, prompt_version, status, created, created_seq, updated, transcribed_at, steno_job_id)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,(SELECT coalesce(max(seq), 0) FROM events),?,?,?)`,
-		c.ID, c.Scope, c.ScopeRef, c.TurnID, c.Kind, string(c.Clause), c.Note, c.Author, backend, model, pv, c.Status, formatTS(c.Created), formatTS(c.Updated), transcribed, job)
+	_, err := tx.ExecContext(ctx, `INSERT INTO contracts (contract_id, scope, scope_ref, turn_id, kind, clause, text, note, author, backend, model, prompt_version, status, created, created_seq, updated, transcribed_at, steno_job_id)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,(SELECT coalesce(max(seq), 0) FROM events),?,?,?)`,
+		c.ID, c.Scope, c.ScopeRef, c.TurnID, c.Kind, string(c.Clause), c.Text, c.Note, c.Author, backend, model, pv, c.Status, formatTS(c.Created), formatTS(c.Updated), transcribed, job)
 	return err
 }
 
@@ -418,7 +463,11 @@ func getContractTx(ctx context.Context, tx *sql.Tx, id string) (Contract, error)
 
 // contractEvent logs a contract change in the event log, so it has a seq.
 func contractEvent(ctx context.Context, ins *eventInserter, c Contract, action, actor string) error {
-	_, err := ins.insert(ctx, Event{Kind: EventContract, Source: "checker", Actor: actor, Text: action + " " + c.Kind + " " + string(c.Clause),
+	desc := string(c.Clause)
+	if desc == "" {
+		desc = c.Text
+	}
+	_, err := ins.insert(ctx, Event{Kind: EventContract, Source: "checker", Actor: actor, Text: action + " " + c.Kind + " " + desc,
 		Attrs: map[string]any{"contract_id": c.ID, "action": action, "scope": c.Scope, "scope_ref": c.ScopeRef, "status": c.Status}})
 	return err
 }
@@ -432,9 +481,9 @@ func (l *EventLog) CreateContract(ctx context.Context, in ContractInput, author 
 		if err != nil {
 			return err
 		}
-		canon, _ := json.Marshal(clause)
+		canon := canonicalClause(clause)
 		now := time.Now().UTC()
-		out = Contract{ID: newContractID(), Scope: in.Scope, ScopeRef: in.ScopeRef, TurnID: turnID, Kind: in.Kind, Clause: canon, Note: strings.TrimSpace(in.Note), Author: author, Status: StatusAccepted, Created: now, Updated: now, clause: clause}
+		out = Contract{ID: newContractID(), Scope: in.Scope, ScopeRef: in.ScopeRef, TurnID: turnID, Kind: in.Kind, Text: strings.TrimSpace(in.Text), Clause: canon, Note: strings.TrimSpace(in.Note), Author: author, Status: StatusAccepted, Created: now, Updated: now, clause: clause}
 		if err := contractEvent(ctx, ins, out, "created", author); err != nil {
 			return err
 		}
@@ -460,6 +509,20 @@ const (
 // never replaced by a later stenographer pass. Rejecting removes its checks;
 // editing replaces the clause and re-checks it.
 func (l *EventLog) ReviewContract(ctx context.Context, id, action string, clause json.RawMessage, note *string, who string) (Contract, error) {
+	return l.ReviewContractEdit(ctx, id, action, ContractEdit{Clause: clause, Note: note}, who)
+}
+
+// ContractEdit is the new content of an edit review. A clause of JSON null
+// turns the contract into a descriptive item.
+type ContractEdit struct {
+	Clause json.RawMessage
+	Text   *string
+	Note   *string
+}
+
+// ReviewContractEdit is ReviewContract with the text editable too.
+func (l *EventLog) ReviewContractEdit(ctx context.Context, id, action string, edit ContractEdit, who string) (Contract, error) {
+	clause, note := edit.Clause, edit.Note
 	var out Contract
 	err := l.ingestTx(ctx, func(tx *sql.Tx, ins *eventInserter) error {
 		c, err := getContractTx(ctx, tx, id)
@@ -473,28 +536,31 @@ func (l *EventLog) ReviewContract(ctx context.Context, id, action string, clause
 		case ReviewReject:
 			c.Status = StatusRejected
 		case ReviewEdit:
-			if len(clause) == 0 && note == nil {
-				return fmt.Errorf("edit needs a clause or a note")
+			if len(clause) == 0 && note == nil && edit.Text == nil {
+				return fmt.Errorf("edit needs a clause, text or note")
 			}
-			in := ContractInput{Scope: c.Scope, ScopeRef: c.ScopeRef, Kind: c.Kind, Clause: c.Clause, Note: c.Note}
+			in := ContractInput{Scope: c.Scope, ScopeRef: c.ScopeRef, Kind: c.Kind, Text: c.Text, Clause: c.Clause, Note: c.Note}
 			if len(clause) > 0 {
 				in.Clause = clause
 			}
 			if note != nil {
 				in.Note = strings.TrimSpace(*note)
 			}
+			if edit.Text != nil {
+				in.Text = strings.TrimSpace(*edit.Text)
+			}
 			parsed, _, err := validateContract(ctx, tx, in)
 			if err != nil {
 				return err
 			}
-			c.Clause, _ = json.Marshal(parsed)
-			c.clause, c.Note = parsed, in.Note
+			c.Clause = canonicalClause(parsed)
+			c.clause, c.Note, c.Text = parsed, in.Note, in.Text
 			c.Status = StatusEdited
 		default:
 			return fmt.Errorf("action must be accept, reject or edit")
 		}
 		c.ReviewedBy, c.Updated = who, now
-		if _, err := tx.ExecContext(ctx, `UPDATE contracts SET clause=?, note=?, status=?, reviewed_by=?, updated=? WHERE contract_id=?`, string(c.Clause), c.Note, c.Status, c.ReviewedBy, formatTS(now), c.ID); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE contracts SET clause=?, text=?, note=?, status=?, reviewed_by=?, updated=? WHERE contract_id=?`, string(c.Clause), c.Text, c.Note, c.Status, c.ReviewedBy, formatTS(now), c.ID); err != nil {
 			return err
 		}
 		if action != ReviewAccept {
@@ -524,7 +590,16 @@ func (l *EventLog) ReviewContract(ctx context.Context, id, action string, clause
 // The turn is re-checked afterwards.
 func (l *EventLog) ReplaceInferred(ctx context.Context, turnID string, meta StenoMeta, author string, in []ContractInput) (inserted, skipped, rejected int, err error) {
 	err = l.ingestTx(ctx, func(tx *sql.Tx, ins *eventInserter) error {
-		inserted, skipped, rejected = 0, 0, 0
+		var err error
+		inserted, skipped, rejected, err = replaceInferredTx(ctx, tx, ins, turnID, meta, author, in)
+		return err
+	})
+	return
+}
+
+// replaceInferredTx is ReplaceInferred inside the caller's transaction.
+func replaceInferredTx(ctx context.Context, tx *sql.Tx, ins *eventInserter, turnID string, meta StenoMeta, author string, in []ContractInput) (inserted, skipped, rejected int, err error) {
+	err = func() error {
 		var exists string
 		if tx.QueryRowContext(ctx, `SELECT turn_id FROM turns WHERE turn_id = ?`, turnID).Scan(&exists) != nil {
 			return fmt.Errorf("no turn %q", turnID)
@@ -536,7 +611,7 @@ func (l *EventLog) ReplaceInferred(ctx context.Context, turnID string, meta Sten
 			return err
 		}
 		kept := map[string]bool{}
-		rows, err := tx.QueryContext(ctx, `SELECT scope, scope_ref, kind, clause FROM contracts WHERE turn_id = ? OR scope IN (?, ?, ?)`, turnID, ScopeAgent, ScopeSite, ScopeGlobal)
+		rows, err := tx.QueryContext(ctx, `SELECT scope, scope_ref, kind, CASE WHEN clause = '' THEN 'text:' || text ELSE clause END FROM contracts WHERE turn_id = ? OR scope IN (?, ?, ?)`, turnID, ScopeAgent, ScopeSite, ScopeGlobal)
 		if err != nil {
 			return err
 		}
@@ -551,8 +626,18 @@ func (l *EventLog) ReplaceInferred(ctx context.Context, turnID string, meta Sten
 		rows.Close()
 		now := time.Now().UTC()
 		for _, ci := range in {
+			ci.Text = clipHeadTail(strings.Join(strings.Fields(ci.Text), " "), maxContractText)
 			clause, ctTurn, err := validateContract(ctx, tx, ci)
-			if err != nil {
+			if err != nil && hasClause(ci.Clause) && strings.TrimSpace(ci.Text) != "" {
+				// A bad clause is dropped (and counted); its statement is
+				// kept as a descriptive item.
+				rejected++
+				ci.Clause = nil
+				clause, ctTurn, err = validateContract(ctx, tx, ci)
+				if err != nil {
+					continue
+				}
+			} else if err != nil {
 				rejected++
 				continue
 			}
@@ -560,21 +645,25 @@ func (l *EventLog) ReplaceInferred(ctx context.Context, turnID string, meta Sten
 				rejected++
 				continue
 			}
-			canon, _ := json.Marshal(clause)
-			key := ci.Scope + "\x00" + ci.ScopeRef + "\x00" + ci.Kind + "\x00" + string(canon)
+			canon := canonicalClause(clause)
+			keyVal := string(canon)
+			if keyVal == "" {
+				keyVal = "text:" + strings.TrimSpace(ci.Text)
+			}
+			key := ci.Scope + "\x00" + ci.ScopeRef + "\x00" + ci.Kind + "\x00" + keyVal
 			if kept[key] {
 				skipped++
 				continue
 			}
 			kept[key] = true
-			c := Contract{ID: newContractID(), Scope: ci.Scope, ScopeRef: ci.ScopeRef, TurnID: turnID, Kind: ci.Kind, Clause: canon, Note: ci.Note, Author: author, Status: StatusInferred, Created: now, Updated: now, clause: clause}
+			c := Contract{ID: newContractID(), Scope: ci.Scope, ScopeRef: ci.ScopeRef, TurnID: turnID, Kind: ci.Kind, Text: strings.TrimSpace(ci.Text), Clause: canon, Note: ci.Note, Author: author, Status: StatusInferred, Created: now, Updated: now, clause: clause}
 			if err := insertContractTx(ctx, tx, c, &meta); err != nil {
 				return err
 			}
 			inserted++
 		}
 		return checkTurnsTx(ctx, tx, ins, []string{turnID})
-	})
+	}()
 	return
 }
 
