@@ -64,5 +64,31 @@ to search topics, notes, tags, paths and the event log.
 The head also serves an MCP endpoint at `/mcp`, read-only by default; see
 [mcp.md](mcp.md).
 
+## Trajectories and the stenographer
+
+By default the head also tails each agent's transcript over SSH (read-only;
+sites need `python3`) into turns, steps and effects in `/data/events.db`,
+checks contracts against them and runs read-only probes. Select an agent node
+in the Notes tab and open its **Thread** tab, or open the **Timeline** tab, to
+browse them.
+
+The stenographer, which infers a design-by-contract record for each finished
+turn with an LLM (blind to the turn's results), is off until you set its
+endpoint in `.env`:
+
+```bash
+LOOM_STENOGRAPHER_HOST=https://llm.example.invalid/v1
+LOOM_STENOGRAPHER_KEY=...
+# chat is much cheaper; codex (the default) adds about 10k tokens per call.
+LOOM_STENOGRAPHER_BACKEND=chat
+```
+
+Compose passes every `LOOM_INGEST*`, `LOOM_REDACT`, `LOOM_RAW_MAX_MB`,
+`LOOM_PROBE*` and `LOOM_STENOGRAPHER_*` variable through; empty values keep
+the defaults. The codex backend uses the Codex CLI already in the image with a
+private, temporary Codex home, so it does not touch the Notes chat's
+configuration. See [trajectories.md](trajectories.md) for every variable, the
+token costs and what is stored or sent.
+
 Stop the services with `Ctrl-C`, or run `docker compose down` from another
 shell. The Compose file does not copy `.env` or SSH keys into the image.

@@ -1,6 +1,6 @@
 # Spec: agent trajectories, the stenographer, and design-by-contract records
 
-Status: **approved; steps 1–6 implemented** (see "Implementation corrections" at the end). Branch `feat/notes-cwd-mcp`, building on
+Status: **implemented** (steps 1–8; see "Implementation corrections" at the end; user guide: [trajectories.md](trajectories.md)). Branch `feat/notes-cwd-mcp`, building on
 [notes-mcp-spec.md](notes-mcp-spec.md) and [mcp.md](mcp.md).
 
 ## Goal
@@ -704,3 +704,59 @@ Found while implementing; the sections above already reflect them.
    kept, the other inferred ones replaced. Neither the key nor the host
    appear in the database or logs. The production container's codex reports
    `codex-cli 0.172.0`.
+
+## Implementation corrections (step 7: UI)
+
+1. **Thread tab.** Only agent nodes get the Summary / Thread tabs; site
+   nodes keep the summary. Thread shows five turns per page (`before_seq`
+   paging on `seq_start`), one `GET /api/v1/turns/{id}` per card. Steps show
+   their non-exec effects (an exec effect repeats the step's command) and
+   their own contract, collapsed unless a check failed. The pane re-renders on
+   the Notes SSE stream (contract writes call `NotifyNotes`), but never while
+   an edit or add form is open; a card also refetches itself after a review.
+2. **Review controls only on `inferred` items** (accept / reject / edit as
+   ✓ ✗ ✎). Human, accepted, edited and rejected items are read-only in the
+   UI (`review_contract` or `PATCH` still work). Edit always sends `text` and
+   sends `clause` only when it changed; an empty clause field sends `null`
+   (descriptive). Invalid JSON is caught in the browser; the head's `detail`
+   is shown inline for everything else. The add form creates turn-scoped
+   items only (six kinds); standing contracts are created over MCP or HTTP.
+   `pending_review` is labelled "review".
+3. **Timeline data.** Turns are fetched from `since − min(range, 2h)` so turns
+   that started just before the window are drawn, paged by moving `until` to
+   the oldest `started` (up to 4 × 500); artifacts are the non-exec kinds
+   (up to 3 × 1000); violations are `GET /api/v1/checks?result=fail` placed
+   at `checked_at`, clamped into the turn's span (a check row has no evidence
+   timestamp). Lane labels come from the Notes graph's session metadata
+   (site · session · agent kind), falling back to a short agent id.
+4. **Timeline scale.** Marks are capped per lane (800 turn marks across all
+   lanes); consecutive turns narrower than 3 px that fit within 8 px are drawn
+   as one striped cluster (majority outcome, red ring if any failed) that
+   zooms on click; artifact and violation marks are bucketed per 3 px.
+   Brushing (≥ 30 s) refetches the window. The view refreshes every 30 s
+   unless zoomed. Tested with about 2,400 synthetic turns over 7 days in 6
+   lanes: about 250 ms from click to render including the fetches.
+5. **Status line.** `GET /api/v1/steno/status` at most every 30 s while the
+   Notes or Timeline tab is visible, and right after **transcribe now**.
+   Backlog is the sum of the per-agent untranscribed turns. The button is
+   disabled when `enabled` is false.
+6. **No backend changes.** Verified in headless Chrome against a copy of the
+   step 6 database plus the synthetic turns, with no console errors; no LLM
+   calls were made (the transcribe-now path was exercised with a mocked
+   response).
+
+## Implementation corrections (step 8: docs and deploy config)
+
+1. `docker-compose.yml` passes `LOOM_INGEST`, `LOOM_INGEST_MAX_BYTES`,
+   `LOOM_REDACT`, `LOOM_RAW_MAX_MB`, `LOOM_PROBES`, `LOOM_PROBE_EVERY`,
+   `LOOM_PROBE_CONCURRENCY` and all ten `LOOM_STENOGRAPHER_*` variables
+   through (`${VAR:-}`, or the boolean default); an empty value means the
+   default in code. `.env.example` lists them commented out, with
+   placeholders only.
+2. User docs: [trajectories.md](trajectories.md) (pipeline, contract model,
+   clause vocabulary, probes, stenographer, configuration, token costs,
+   privacy, UI walkthrough, HTTP), the new tools in [mcp.md](mcp.md), and a
+   section in [compose.md](compose.md).
+3. The end-to-end run against a real endpoint was done in step 6 (item 7,
+   both backends) and is not repeated here.
+
