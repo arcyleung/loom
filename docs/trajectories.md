@@ -393,6 +393,36 @@ key and model if changed) and checks that the model is listed; it requests no
 completion. Every change is logged as a `settings` event naming the changed
 fields and the switch, never their values.
 
+### Screenshots
+
+These were taken against a development head. The timeline lanes are
+synthetic test data and the stenographer endpoint is a local fake.
+
+**Thread tab:** turn cards with the six-kind DbC contract and check results.
+Inferred items wait for review.
+
+![Thread tab](images/thread.png)
+
+Hovering over or clicking a result shows its evidence (event seq, time,
+kind) and who wrote or edited the contract.
+
+![Check evidence](images/thread-evidence.png)
+
+**Timeline tab:** one lane per agent with turns (coloured by outcome),
+artifacts and violations, over 7 days.
+
+![Timeline, 7 days](images/timeline-7d.png)
+
+Dragging across the lanes zooms in; clicking a turn opens its card,
+including standing contracts.
+
+![Timeline, zoomed with turn detail](images/timeline-detail.png)
+
+**Settings tab:** stenographer master switch, last successful
+transcription, and runtime endpoint configuration. The key is write-only.
+
+![Settings tab](images/settings.png)
+
 ## HTTP and MCP
 
 HTTP endpoints accept the browser session or `Authorization: Bearer
