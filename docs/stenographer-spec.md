@@ -1,6 +1,6 @@
 # Spec: agent trajectories, the stenographer, and design-by-contract records
 
-Status: **approved; steps 1–2 implemented** (see "Implementation corrections" at the end). Branch `feat/notes-cwd-mcp`, building on
+Status: **approved; steps 1–3 implemented** (see "Implementation corrections" at the end). Branch `feat/notes-cwd-mcp`, building on
 [notes-mcp-spec.md](notes-mcp-spec.md) and [mcp.md](mcp.md).
 
 ## Goal
@@ -430,7 +430,60 @@ Found while implementing; the sections above already reflect them.
 9. **Events share the transaction:** turn, step and effect rows and their
    `events` rows (source `transcript`) are written in one transaction, and
    each row stores its `seq`.
-10. **Not yet built:** contracts, checks and steno_jobs (steps 3–5), spool
+10. **Not yet built:** steno_jobs (step 5), spool
     discarding and `LOOM_RAW_MAX_MB`, and a separate FTS index for turns.
     Prompts and summaries are already searchable through the events FTS.
     Mapping runs on every scan, with no "only on pane change" optimisation.
+
+## Implementation corrections (step 3: checker and human contracts)
+
+1. **Scope × kind.** `step` takes `expects`; `turn` takes `pre`/`post`;
+   `agent`/`site`/`global` take `invariant` or `post`. An agent/site/global
+   `post` is a *standing postcondition*: it is checked on every matching turn.
+   Standing contracts only judge turns that end after them in head order
+   (`contracts.created_seq` vs `turns.seq_end`), never history.
+2. **Clause × kind.** `pre` may only use `branch_is`. `branch_is` is only a
+   precondition. Invariants may use `file_unchanged`, `writes_within`,
+   `no_command`, `max_effects` and `probe`; "must happen" clauses are refused
+   there. Every clause is a one-key object; unknown kinds, extra keys, bad
+   regexes/globs, unknown effect kinds and invalid probe arguments are
+   rejected on write (HTTP 400, MCP tool error; the stenographer counts them in
+   `rejected`).
+3. **Clause semantics.** Paths: a glob without `/` matches the file name; a
+   relative glob and `$cwd` resolve against the turn's cwd; `**` crosses
+   directories; a trailing `/` means anything below. `writes_within` and the
+   file clauses look at `file_write`/`file_edit` effects only (shell redirects
+   are not tracked). Command substrings are matched with whitespace collapsed;
+   `/regex/` is RE2. `command_succeeds` judges the *last* matching command.
+   While a turn runs, "must happen" clauses are `unknown` until satisfied;
+   "must not happen" clauses are `unknown` for post/expects and `pass` (so far)
+   for invariants. `evidence_seq` is the matching effect's seq, or the turn's
+   `seq_end` (or `seq_start` for `branch_is`) when the evidence is an absence.
+4. **One checks row per (contract, agent, turn)** (unique index). Invariants
+   and standing posts get one row per turn; invariant probes one row per agent
+   with `turn_id = ''`. A row is only rewritten when result, evidence or
+   reason change, so `checked_at` is when the current result was reached.
+   Extra columns: `agent_id`, `site_id`, `detail` (JSON, probe output),
+   `attempts` (probe retries).
+5. **Invariants run inside the ingest transaction** after each parse (under a
+   SAVEPOINT, so a checker error is logged and never blocks ingest). A change
+   to `fail` appends a `violation` event (source `checker`, attrs
+   `contract_id`, `check_id`, `turn_id`, `step_id`, `evidence_seq`, `clause`).
+   Creating or reviewing a contract logs a `contract` event and checks it
+   immediately (its turn, or the matching agents' running turns).
+6. **Authority.** Human contracts: `author = human:<who>` (`human:mcp:<client>`
+   over MCP), `status = accepted`, stenographer columns NULL. Reviews set
+   `status` and `reviewed_by`; edit keeps scope/kind, replaces clause/note and
+   re-checks; reject deletes the contract's checks and stops checking it.
+   Inferred invariants are not enforced until accepted (or edited).
+   `contracts.turn_id` records the turn a contract belongs to or was inferred
+   from. The stenographer's write path is `EventLog.ReplaceInferred(turn,
+   meta, author, clauses)`: it deletes only that turn's `inferred` rows,
+   skips new clauses equal to any reviewed/human/rejected one (so a rejected
+   clause never returns), stores `backend/model/prompt_version/
+   transcribed_at/steno_job_id`, and re-checks the turn.
+7. **Extra endpoints:** `GET /api/v1/contracts` (filters scope, scope_ref,
+   turn_id, kind, status) and `GET /api/v1/contracts/{id}`. `PATCH` takes
+   `{"action": "accept|reject|edit", "clause"?, "note"?, "by"?}`.
+   `GET /api/v1/checks` filters `result`, `agent_id`, `turn_id`,
+   `contract_id`, `since` (on `checked_at`), `limit`, newest first.
