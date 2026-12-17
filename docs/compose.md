@@ -15,9 +15,10 @@ openssl rand -hex 32
 ```
 
 The Loom container needs the SSH private keys and known-hosts file used by
-`hosts.yaml`. By default Compose mounts `$HOME/.ssh` from the host into
-`/root/.ssh` in the container; set `LOOM_SSH_DIR` when the keys are stored
-elsewhere. If the host uses an HTTPS proxy with a private CA, set
+`hosts.yaml`. By default Compose mounts `$HOME/.ssh` from the host read-only
+into `/mnt/ssh`, and the container entrypoint stages a `root`-owned copy with
+strict permissions into `/root/.ssh`; set `LOOM_SSH_DIR` when the keys are
+stored elsewhere. If the host uses an HTTPS proxy with a private CA, set
 `LOOM_CA_CERT` to that certificate so the image build can download Alpine and
 Go dependencies:
 

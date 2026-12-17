@@ -45,7 +45,8 @@ COPY --from=codex /opt/codex /opt/codex
 RUN ln -s /opt/codex/bin/codex /usr/local/bin/codex
 COPY --from=build /out/loom /app/loom
 COPY hosts.yaml /app/hosts.yaml
+COPY --chmod=0755 scripts/docker-entrypoint.sh /app/docker-entrypoint.sh
 
 EXPOSE 4567
-ENTRYPOINT ["/app/loom"]
+ENTRYPOINT ["/app/docker-entrypoint.sh"]
 CMD ["--config", "/app/hosts.yaml", "--listen", "0.0.0.0:4567"]
