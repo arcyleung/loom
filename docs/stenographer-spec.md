@@ -1,6 +1,6 @@
 # Spec: agent trajectories, the stenographer, and design-by-contract records
 
-Status: **approved; steps 1–3 implemented** (see "Implementation corrections" at the end). Branch `feat/notes-cwd-mcp`, building on
+Status: **approved; steps 1–4 implemented** (see "Implementation corrections" at the end). Branch `feat/notes-cwd-mcp`, building on
 [notes-mcp-spec.md](notes-mcp-spec.md) and [mcp.md](mcp.md).
 
 ## Goal
@@ -487,3 +487,41 @@ Found while implementing; the sections above already reflect them.
    `{"action": "accept|reject|edit", "clause"?, "note"?, "by"?}`.
    `GET /api/v1/checks` filters `result`, `agent_id`, `turn_id`,
    `contract_id`, `since` (on `checked_at`), `limit`, newest first.
+
+## Implementation corrections (step 4: probes)
+
+1. **Commands** (paths resolved to absolute, then shell-quoted; nothing else
+   is interpolated): `test -e P`; `sha256sum -- P` only for files ≤ 256 MiB
+   (larger → `unknown`), missing → `fail`; `ss -ltnH || ss -ltn` parsed on
+   the head (a wildcard listener `0.0.0.0`/`*`/`[::]` satisfies any `addr`);
+   `pgrep -af -- PAT` (lines containing the batch marker are dropped, because
+   the probing shell's own command line contains the pattern);
+   `git -C R rev-parse HEAD` (sha is a prefix match, 7–40 hex);
+   `GIT_OPTIONAL_LOCKS=0 git -C R status --porcelain` (so status never
+   rewrites the index); `curl -q -fsS -m 5 -o /dev/null -w '%{http_code}'
+   --noproxy '*' --proto =http,https URL` (no curlrc, proxy or redirects).
+   `file_sha256` and `git_head` without a sha just report the value (`pass`).
+2. **Validation.** Paths: absolute, relative to the agent's cwd, or `$cwd/…`;
+   no `~`, other variables or control characters. `http_ok` hosts must be
+   exactly `127.0.0.1`, `localhost` or `[::1]`, http(s), no credentials.
+   `addr` must be an IP literal. `process_running` must compile as a POSIX ERE.
+3. **Results.** Exit 126/127 (tool missing), ssh errors and unfinished
+   batches are `unknown`. `git` exit 128 (not a repository) is `fail`. Each
+   probe run that sets a new result writes a `probe` event (source `probe`),
+   whose seq is the check's `evidence_seq`; an unchanged invariant result
+   keeps its evidence and only refreshes `checked_at`. Probe output is clipped
+   to 1 KB and redacted and stored in `checks.detail`.
+4. **Scheduling.** A scheduler pass runs every 15s. Postcondition probe checks
+   (turn, step and standing `post`) are created `unknown` by the checker and
+   run on the first pass after the turn ended; while `unknown` they are
+   retried at most every minute, up to 5 attempts (`checks.attempts`).
+   Invariant probes run per live agent when their last check is older than
+   `LOOM_PROBE_EVERY` (default 5m), with the agent's live pane cwd. All due
+   probes of one site go into one SSH command (identical commands are run
+   once); at most `LOOM_PROBE_CONCURRENCY` (default 2) probe commands run per
+   site, including on-demand ones. `LOOM_PROBES=false` disables probes.
+5. **On demand.** `POST /api/v1/probes` and MCP `run_probe` take
+   `{"agent_id", "pane_id"?, "probe"}`, `{"site_id", "probe"}` (absolute paths
+   only), or `{"contract_id", "agent_id"?, "turn_id"?}` to re-run a probe
+   contract and update its check. Ad-hoc runs are logged as `probe` events but
+   are not checks.

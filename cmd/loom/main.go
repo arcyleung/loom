@@ -91,6 +91,13 @@ func main() {
 		defer ingestor.Close()
 		logger.Info("transcript ingest enabled", "spool", spoolDir)
 	}
+	if envBool("LOOM_PROBES", true) {
+		prober := loom.NewProber(manager, events, loom.ProberOptions{Every: envDuration("LOOM_PROBE_EVERY", 0), Concurrency: int(envInt64("LOOM_PROBE_CONCURRENCY", 0)), Logger: logger, Notify: server.NotifyNotes})
+		server.Prober = prober
+		prober.Start(ctx)
+		defer prober.Close()
+		logger.Info("read-only probes enabled")
+	}
 	go server.Run(ctx)
 	httpServer := &http.Server{Addr: *listen, Handler: server.Handler(), ReadHeaderTimeout: 5 * time.Second}
 	go func() {
@@ -110,6 +117,14 @@ func main() {
 // envInt64 reads an integer environment variable, falling back to def.
 func envInt64(name string, def int64) int64 {
 	if v, err := strconv.ParseInt(strings.TrimSpace(os.Getenv(name)), 10, 64); err == nil {
+		return v
+	}
+	return def
+}
+
+// envDuration reads a Go duration (e.g. 5m) from the environment.
+func envDuration(name string, def time.Duration) time.Duration {
+	if v, err := time.ParseDuration(strings.TrimSpace(os.Getenv(name))); err == nil && v > 0 {
 		return v
 	}
 	return def

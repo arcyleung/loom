@@ -32,6 +32,8 @@ type Server struct {
 	Notes *NotesStore
 	// Events is the agent event log; nil disables it.
 	Events *EventLog
+	// Prober runs read-only probes; nil disables them.
+	Prober *Prober
 	// MCP configures the /mcp endpoint.
 	MCP         MCPOptions
 	mcpSessions mcpSessions
@@ -70,6 +72,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/v1/contracts", s.contracts)
 	mux.HandleFunc("/api/v1/contracts/", s.contractByID)
 	mux.HandleFunc("/api/v1/checks", s.checks)
+	mux.HandleFunc("/api/v1/probes", s.probes)
 	mux.HandleFunc("/mcp", s.mcp)
 	mux.HandleFunc("/api/v1/terminal", s.terminal)
 	mux.Handle("/static/", staticHandler())
