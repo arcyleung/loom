@@ -193,3 +193,100 @@ func compactScreen(s string) string {
 	}
 	return strings.Join(out, "\n")
 }
+
+const maxSendLength = 4 << 10
+
+// validateSendText allows printable text with newlines and tabs only, so a
+// prompt cannot smuggle terminal control sequences into the agent's TTY.
+func validateSendText(text string) error {
+	if strings.TrimSpace(text) == "" {
+		return fmt.Errorf("text is required")
+	}
+	if len(text) > maxSendLength {
+		return fmt.Errorf("text is longer than %d bytes", maxSendLength)
+	}
+	for _, r := range text {
+		if (r < 0x20 && r != '\n' && r != '\t') || r == 0x7f || (r >= 0x80 && r < 0xa0) {
+			return fmt.Errorf("text must not contain control characters")
+		}
+	}
+	return nil
+}
+
+// SendText types text into an agent pane. It is pasted as one bracketed paste
+// (so newlines do not submit early in Claude Code or Codex) and, when submit is
+// set, followed by Enter.
+func (m *Manager) SendText(ctx context.Context, a AgentPane, text string, submit bool) error {
+	if err := validateSendText(text); err != nil {
+		return err
+	}
+	nonce := make([]byte, 6)
+	_, _ = rand.Read(nonce)
+	buf := "loom-" + hex.EncodeToString(nonce)
+	tmux := "tmux -S " + shellQuote(a.pane.Socket) + " "
+	cmd := "printf '%s' " + shellQuote(text) + " | " + tmux + "load-buffer -b " + buf + " - && " +
+		tmux + "paste-buffer -p -d -b " + buf + " -t " + shellQuote(a.PaneID)
+	if submit {
+		// Give the TUI a moment to finish handling the paste before Enter.
+		cmd += " && sleep 0.3 && " + tmux + "send-keys -t " + shellQuote(a.PaneID) + " Enter"
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	_, err := m.runner.Run(ctx, a.site, cmd)
+	return err
+}
+
+// PaneState returns the current activity of an agent pane.
+func (m *Manager) PaneState(a AgentPane) (PaneActivity, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	st, ok := m.states[a.SiteID]
+	if !ok {
+		return PaneActivity{}, false
+	}
+	act, ok := st.Activity[activityKey(a.pane.Socket, a.PaneID)]
+	return act, ok
+}
+
+// replyAfterPrompt extracts what appeared on screen after the prompt was
+// sent: the lines after the last line that contains the start of the prompt,
+// or, if the prompt scrolled away, the lines that were not on screen before.
+func replyAfterPrompt(before, after, prompt string) string {
+	first := strings.TrimSpace(strings.SplitN(prompt, "\n", 2)[0])
+	if len([]rune(first)) > 40 {
+		first = string([]rune(first)[:40])
+	}
+	lines := strings.Split(after, "\n")
+	if first != "" {
+		for i := len(lines) - 1; i >= 0; i-- {
+			if strings.Contains(lines[i], first) {
+				return strings.TrimSpace(strings.Join(lines[i+1:], "\n"))
+			}
+		}
+	}
+	seen := map[string]bool{}
+	for _, l := range strings.Split(before, "\n") {
+		seen[l] = true
+	}
+	var fresh []string
+	for _, l := range lines {
+		if !seen[l] {
+			fresh = append(fresh, l)
+		}
+	}
+	return strings.TrimSpace(strings.Join(fresh, "\n"))
+}
+
+// trimTUIFooter drops an agent TUI's input box and status bar from the end of
+// a screen excerpt: everything from the last prompt line ("❯" in Claude Code,
+// "›" in Codex, ">") within the final few lines.
+func trimTUIFooter(s string) string {
+	lines := strings.Split(s, "\n")
+	for i := len(lines) - 1; i >= 0 && i >= len(lines)-6; i-- {
+		t := strings.TrimLeft(lines[i], " \t\u00a0│")
+		if strings.HasPrefix(t, "❯") || strings.HasPrefix(t, "›") || strings.HasPrefix(t, ">") {
+			return strings.TrimRight(strings.Join(lines[:i], "\n"), "\n ")
+		}
+	}
+	return s
+}

@@ -90,12 +90,6 @@ func (s *Server) mcpTools() []mcpTool {
 	return append(tools, s.mcpWriteTools(withAgent)...)
 }
 
-// mcpWriteTools returns tools that change state; they are hidden and refused
-// when the head runs with MCP_READONLY=true.
-func (s *Server) mcpWriteTools(withAgent func(map[string]any) map[string]any) []mcpTool {
-	return nil
-}
-
 // userNotes returns the text of user notes under a graph node (not live
 // nodes), depth first, capped.
 func userNotes(data map[string]any, nodeID string) []string {
