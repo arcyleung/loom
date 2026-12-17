@@ -1,6 +1,31 @@
 # Spec: head-hosted Notes graph, agent working directories, Loom MCP server
 
-Status: **draft v2, waiting for review**. Branch `feat/notes-cwd-mcp`.
+Status: **implemented** on branch `feat/notes-cwd-mcp`. User docs: [mcp.md](mcp.md).
+
+### Changes from this spec during implementation
+
+- **Event log storage:** embedded SQLite (pure-Go `modernc.org/sqlite`, WAL,
+  FTS5, head-assigned `seq`) instead of JSONL. It was chosen to support
+  hundreds of agents and ad-hoc ordering queries. Go was bumped to 1.26 for
+  the driver. It records all event kinds automatically (activity,
+  cwd/title/tag, session/site lifecycle), not only messages. Git/CI events
+  come in through `POST /api/v1/events`.
+- **History API:** `GET /api/v1/events` (filters) and `/api/v1/events/stats`
+  replace `/api/v1/agents/{id}/log`. The MCP tool `get_agent_history`
+  became `query_events`, and `query_events_sql` was added for read-only
+  ad-hoc SQL.
+- **Discovery:** cwd and title come from separate `TITLE`/`CWD` records (one
+  free-text field each) instead of a shared `META` record. Titles that only
+  repeat the hostname, tag or cwd basename are dropped.
+- **Site status:** rescans no longer flip a site to `connecting`. That flip
+  bumped the Notes version every scan and would have logged fake lifecycle
+  events.
+- **Conflicts:** a browser save is rejected (409) only when a *user/MCP* edit
+  happened after its base version. Live merges never cause a conflict.
+- **`ask_agent`:** default wait is 60s (below typical MCP client timeouts).
+  Prompts are sent as a tmux bracketed paste so newlines do not submit early.
+- **`/mcp` auth:** Bearer only. The browser cookie is ignored.
+
 
 ## Goals
 
