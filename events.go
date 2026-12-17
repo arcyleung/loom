@@ -381,3 +381,33 @@ func (l *EventLog) QuerySQL(ctx context.Context, query string, maxRows int) (SQL
 	}
 	return res, rows.Err()
 }
+
+// EventStats counts events per kind for one agent (or site), in total and
+// since a cutoff (e.g. the last 24 hours).
+type EventStats struct {
+	Total  map[string]int64 `json:"total"`
+	Recent map[string]int64 `json:"recent"`
+	Since  time.Time        `json:"since"`
+}
+
+func (l *EventLog) Stats(ctx context.Context, agentID, siteID string, since time.Time) (EventStats, error) {
+	st := EventStats{Total: map[string]int64{}, Recent: map[string]int64{}, Since: since}
+	col, val := "agent_id", agentID
+	if agentID == "" {
+		col, val = "site_id", siteID
+	}
+	rows, err := l.r.QueryContext(ctx, `SELECT kind, count(*), coalesce(sum(ts >= ?), 0) FROM events WHERE `+col+` = ? GROUP BY kind`, formatTS(since), val)
+	if err != nil {
+		return st, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var kind string
+		var total, recent int64
+		if err := rows.Scan(&kind, &total, &recent); err != nil {
+			return st, err
+		}
+		st.Total[kind], st.Recent[kind] = total, recent
+	}
+	return st, rows.Err()
+}

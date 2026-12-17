@@ -63,6 +63,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/v1/notes/events", s.notesEvents)
 	mux.HandleFunc("/api/v1/notes/search", s.notesSearch)
 	mux.HandleFunc("/api/v1/events", s.events)
+	mux.HandleFunc("/api/v1/events/stats", s.eventStats)
 	mux.HandleFunc("/api/v1/terminal", s.terminal)
 	mux.Handle("/static/", staticHandler())
 	mux.HandleFunc("/", s.ui)

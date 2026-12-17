@@ -215,3 +215,23 @@ func (s *Server) notesSearch(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, res)
 }
+
+// eventStats serves GET /api/v1/events/stats?agent_id=|site_id= with per-kind
+// counts in total and over the last 24 hours.
+func (s *Server) eventStats(w http.ResponseWriter, r *http.Request) {
+	if s.Events == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "event_log_disabled"})
+		return
+	}
+	agentID, siteID := r.URL.Query().Get("agent_id"), r.URL.Query().Get("site_id")
+	if agentID == "" && siteID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "agent_id_or_site_id_required"})
+		return
+	}
+	st, err := s.Events.Stats(r.Context(), agentID, siteID, time.Now().Add(-24*time.Hour))
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "query_failed"})
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
