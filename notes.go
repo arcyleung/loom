@@ -288,7 +288,7 @@ func notesOutline(data map[string]any) string {
 	return b.String()
 }
 
-func runCodexNotes(ctx context.Context, message string, data map[string]any) (string, map[string]any, string, error) {
+func runCodexNotes(ctx context.Context, message string, data map[string]any) (string, []notesOperation, string, error) {
 	codex, err := exec.LookPath("codex")
 	if err != nil {
 		return "", nil, "", err
@@ -337,20 +337,18 @@ Current mind map outline:
 	if strings.TrimSpace(result.Reply) == "" {
 		result.Reply = "Updated the notes."
 	}
-	updated, _ := applyNotesOperations(data, result.Operations)
-	return result.Reply, updated, "codex", nil
+	return result.Reply, result.Operations, "codex", nil
 }
 
-func fallbackNotes(message string, data map[string]any) (string, map[string]any) {
+func fallbackNotes(message string) (string, []notesOperation) {
 	lower := strings.ToLower(strings.TrimSpace(message))
 	if strings.HasPrefix(lower, "refresh") || strings.Contains(lower, "show connected") {
-		return "Refreshed the notes from the current Loom tree. Codex was unavailable, so this was applied locally.", data
+		return "The Notes graph is kept in sync with the live Loom tree on the head. Codex was unavailable, so nothing else was changed.", nil
 	}
 	if index := strings.Index(lower, "add note:"); index >= 0 {
 		if note := strings.TrimSpace(message[index+len("add note:"):]); note != "" {
-			updated, _ := applyNotesOperations(data, []notesOperation{{Op: "add_note", Text: note}})
-			return "Added your note at the top level because Codex was unavailable.", updated
+			return "Added your note at the top level because Codex was unavailable.", []notesOperation{{Op: "add_note", Text: note}}
 		}
 	}
-	return "I could not reach the local Codex CLI, so I kept the notes unchanged. Try ‘refresh’ or ‘add note: …’ once Codex is available.", data
+	return "I could not reach the local Codex CLI, so I kept the notes unchanged. Try ‘add note: …’ once Codex is available.", nil
 }

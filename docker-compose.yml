@@ -15,17 +15,23 @@ services:
     command: ["--config", "/app/hosts.yaml", "--listen", "0.0.0.0:${LOOM_PORT:-4567}"]
     environment:
       LOOM_TOKEN: "${LOOM_TOKEN:-}"
+      # The Notes graph and agent message log live on the head in this volume.
+      LOOM_DATA_DIR: /data
       # Notes chat runs the Codex CLI; it reads its provider config from the
       # mounted Codex home and the API key from the environment.
       OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
       SSL_CERT_FILE: /etc/ssl/certs/ca-certificates.crt
     volumes:
       - "./hosts.yaml:/app/hosts.yaml:ro"
+      - "loom-data:/data"
       - "${LOOM_SSH_DIR:-${HOME}/.ssh}:/mnt/ssh:ro"
       - "${LOOM_CODEX_HOME:-${HOME}/.codex}:/root/.codex"
       # Host trust store, so HTTPS through an intercepting proxy is trusted at runtime.
       - "${LOOM_CA_BUNDLE:-/etc/ssl/certs/ca-certificates.crt}:/etc/ssl/certs/ca-certificates.crt:ro"
     restart: unless-stopped
+
+volumes:
+  loom-data:
 
 secrets:
   proxy_ca:

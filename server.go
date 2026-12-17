@@ -6,6 +6,7 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -26,6 +27,9 @@ type Server struct {
 	Log     *slog.Logger
 	Active  map[string]*terminalClient
 	Mu      sync.Mutex
+	// Notes is the head-hosted Notes graph. NewServer starts an in-memory
+	// store; main replaces it with a file-backed one before serving.
+	Notes *NotesStore
 }
 
 func NewServer(manager *Manager, logger *slog.Logger) (*Server, error) {
@@ -40,7 +44,8 @@ func NewServer(manager *Manager, logger *slog.Logger) (*Server, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Server{Manager: manager, Token: token, Log: logger, Active: map[string]*terminalClient{}}, nil
+	notes, _ := OpenNotesStore("")
+	return &Server{Manager: manager, Token: token, Log: logger, Active: map[string]*terminalClient{}, Notes: notes}, nil
 }
 
 func (s *Server) Handler() http.Handler {
@@ -53,6 +58,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/v1/activity", s.activity)
 	mux.HandleFunc("/api/v1/notes", s.notes)
 	mux.HandleFunc("/api/v1/notes/chat", s.notesChat)
+	mux.HandleFunc("/api/v1/notes/events", s.notesEvents)
 	mux.HandleFunc("/api/v1/terminal", s.terminal)
 	mux.Handle("/static/", staticHandler())
 	mux.HandleFunc("/", s.ui)
@@ -312,14 +318,14 @@ func (s *Server) siteAction(w http.ResponseWriter, r *http.Request) {
 }
 
 type notesChatRequest struct {
-	Message string         `json:"message"`
-	Data    map[string]any `json:"data,omitempty"`
+	Message string `json:"message"`
 }
 
 type notesChatResponse struct {
 	Schema   string         `json:"schema"`
 	Reply    string         `json:"reply"`
 	Data     map[string]any `json:"data"`
+	Version  int64          `json:"version"`
 	Provider string         `json:"provider"`
 }
 
@@ -327,24 +333,111 @@ const maxNotesBody = 2 << 20
 
 // notes returns the mind map for the Notes tab. GET builds a fresh map from
 // the live tree; POST {"data": savedMap} merges the live tree into a saved map.
+// Run keeps live site and session nodes in the head's Notes graph current,
+// whether or not a browser is open.
+func (s *Server) Run(ctx context.Context) {
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+	for {
+		s.mergeLiveNotes()
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+// mergeLiveNotes merges discovery into the graph once every site has finished
+// its first scan, so sessions are not briefly marked offline at startup.
+func (s *Server) mergeLiveNotes() {
+	states := s.Manager.Snapshot()
+	for _, st := range states {
+		if st.LastScan.IsZero() && st.LastError.IsZero() {
+			return
+		}
+	}
+	if err := s.Notes.MergeLive(states); err != nil {
+		s.Log.Warn("notes: live merge failed", "error", err)
+	}
+}
+
+// notes serves the head-hosted Notes graph. GET returns it; PUT saves a
+// browser's copy ({base_version, data}) and answers 409 with the current graph
+// when someone else edited it since base_version.
 func (s *Server) notes(w http.ResponseWriter, r *http.Request) {
-	var saved map[string]any
 	switch r.Method {
 	case http.MethodGet:
-	case http.MethodPost:
+		writeJSON(w, http.StatusOK, notesResponse(s.Notes.Get()))
+	case http.MethodPut:
 		var req struct {
-			Data map[string]any `json:"data"`
+			BaseVersion int64          `json:"base_version"`
+			Data        map[string]any `json:"data"`
 		}
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxNotesBody)).Decode(&req); err != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxNotesBody)).Decode(&req); err != nil || req.Data == nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_json"})
 			return
 		}
-		saved = req.Data
+		snap, err := s.Notes.Put(req.BaseVersion, req.Data, s.Manager.Snapshot())
+		if errors.Is(err, ErrNotesConflict) {
+			resp := notesResponse(snap)
+			resp["error"] = "conflict"
+			writeJSON(w, http.StatusConflict, resp)
+			return
+		}
+		if err != nil {
+			s.Log.Error("notes: save failed", "error", err)
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "save_failed"})
+			return
+		}
+		writeJSON(w, http.StatusOK, notesResponse(snap))
 	default:
 		w.WriteHeader(http.StatusMethodNotAllowed)
+	}
+}
+
+func notesResponse(snap NotesSnapshot) map[string]any {
+	return map[string]any{"schema": "loom.v3", "version": snap.Version, "has_user_data": snap.HasUserData, "updated_at": snap.UpdatedAt, "data": snap.Data}
+}
+
+// notesEvents streams {"version":N} as Server-Sent Events whenever the graph
+// (or an agent log shown with it) changes.
+func (s *Server) notesEvents(w http.ResponseWriter, r *http.Request) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		w.WriteHeader(http.StatusInternalServerError)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"schema": "loom.v2", "data": mergeNotes(saved, s.Manager.Snapshot())})
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("X-Accel-Buffering", "no")
+	ch, cancel := s.Notes.Subscribe()
+	defer cancel()
+	send := func(v int64) bool {
+		_, err := fmt.Fprintf(w, "data: {\"version\":%d}\n\n", v)
+		flusher.Flush()
+		return err == nil
+	}
+	if !send(s.Notes.Get().Version) {
+		return
+	}
+	keepalive := time.NewTicker(25 * time.Second)
+	defer keepalive.Stop()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case v := <-ch:
+			if !send(v) {
+				return
+			}
+		case <-keepalive.C:
+			if _, err := fmt.Fprint(w, ": keepalive\n\n"); err != nil {
+				return
+			}
+			flusher.Flush()
+		}
+	}
 }
 
 func (s *Server) notesChat(w http.ResponseWriter, r *http.Request) {
@@ -357,17 +450,24 @@ func (s *Server) notesChat(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "message_required"})
 		return
 	}
-	data := mergeNotes(req.Data, s.Manager.Snapshot())
 	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 	defer cancel()
-	reply, updated, provider, err := runCodexNotes(ctx, req.Message, data)
+	reply, ops, provider, err := runCodexNotes(ctx, req.Message, s.Notes.Get().Data)
 	if err != nil {
 		s.Log.Warn("notes chat: codex unavailable, using local fallback", "error", err)
-		reply, updated = fallbackNotes(req.Message, data)
+		reply, ops = fallbackNotes(req.Message)
 		reply += "\n\nCodex error: " + truncateRunes(err.Error(), 300)
 		provider = "local-fallback"
 	}
-	writeJSON(w, http.StatusOK, notesChatResponse{Schema: "loom.v2", Reply: reply, Data: updated, Provider: provider})
+	snap, err := s.Notes.Update(func(data map[string]any) (bool, error) {
+		_, n := applyNotesOperations(data, ops)
+		return n > 0, nil
+	})
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "save_failed"})
+		return
+	}
+	writeJSON(w, http.StatusOK, notesChatResponse{Schema: "loom.v3", Reply: reply, Data: snap.Data, Version: snap.Version, Provider: provider})
 }
 
 func (s *Server) terminal(w http.ResponseWriter, r *http.Request) {
