@@ -17,6 +17,9 @@ services:
       LOOM_TOKEN: "${LOOM_TOKEN:-}"
       # The Notes graph and agent message log live on the head in this volume.
       LOOM_DATA_DIR: /data
+      # MCP endpoint at /mcp (see docs/mcp.md). Read-only unless MCP_READONLY=false.
+      LOOM_MCP: "${LOOM_MCP:-true}"
+      MCP_READONLY: "${MCP_READONLY:-true}"
       # Notes chat runs the Codex CLI; it reads its provider config from the
       # mounted Codex home and the API key from the environment.
       OPENAI_API_KEY: "${OPENAI_API_KEY:-}"

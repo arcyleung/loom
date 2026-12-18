@@ -53,10 +53,16 @@ If Codex is unavailable the chat falls back to simple local commands and shows
 the Codex error under the reply.
 
 Open `http://<loom-host>:4567/login` and enter `LOOM_TOKEN` from `.env`.
-Open the Notes tab after login. The map is saved in browser local storage and
-merged with the live site and agent tree when the tab opens or **sync** is
-pressed; notes attached to a session that disappears are kept and marked
-`offline`. Press Ctrl+F in the Notes tab to search topics, notes and tags.
+Open the Notes tab after login. The Notes graph is hosted on the head in the
+`loom-data` volume (`/data/notes.json`), so every browser and MCP client sees
+the same graph, and edits made elsewhere appear live. The head keeps live site
+and agent nodes (with each agent's working directory) in sync; notes attached
+to a session that disappears are kept and marked `offline`. Select an agent or
+site node for its summary and event history (`/data/events.db`). Press Ctrl+F
+to search topics, notes, tags, paths and the event log.
+
+The head also serves an MCP endpoint at `/mcp`, read-only by default; see
+[mcp.md](mcp.md).
 
 Stop the services with `Ctrl-C`, or run `docker compose down` from another
 shell. The Compose file does not copy `.env` or SSH keys into the image.
