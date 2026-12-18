@@ -2,6 +2,7 @@ package loom
 
 import (
 	"context"
+	"loom/internal/event"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -22,9 +23,9 @@ func TestEventLogAppendQueryOrder(t *testing.T) {
 	l := openTestEvents(t)
 	ctx := context.Background()
 	got, err := l.Append(ctx,
-		Event{AgentID: "agent-10", SiteID: "s1", Kind: "git_push", Source: "ingest", Repo: "sdxl", Ref: "main", Commit: "abc123", Text: "pushed fix for VAE dtype"},
-		Event{Kind: "ci", Source: "ingest", Repo: "sdxl", Text: "pipeline 42 started"},
-		Event{AgentID: "agent-20", SiteID: "s2", Kind: EventActivity, Source: "activity", Text: "working"},
+		event.Event{AgentID: "agent-10", SiteID: "s1", Kind: "git_push", Source: "ingest", Repo: "sdxl", Ref: "main", Commit: "abc123", Text: "pushed fix for VAE dtype"},
+		event.Event{Kind: "ci", Source: "ingest", Repo: "sdxl", Text: "pipeline 42 started"},
+		event.Event{AgentID: "agent-20", SiteID: "s2", Kind: event.EventActivity, Source: "activity", Text: "working"},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -48,7 +49,7 @@ func TestEventLogAppendQueryOrder(t *testing.T) {
 	if odd, err := l.Query(ctx, EventQuery{Text: `"unbalanced AND (`}); err != nil || len(odd) != 0 {
 		t.Fatalf("fts must not error on odd input: %+v %v", odd, err)
 	}
-	win, _ := l.Query(ctx, EventQuery{Since: got[0].TS.Add(-time.Second), Until: time.Now().Add(time.Second), Kinds: []string{EventActivity}})
+	win, _ := l.Query(ctx, EventQuery{Since: got[0].TS.Add(-time.Second), Until: time.Now().Add(time.Second), Kinds: []string{event.EventActivity}})
 	if len(win) != 1 {
 		t.Fatalf("time window: %+v", win)
 	}
@@ -60,7 +61,7 @@ func TestEventLogPersistsAcrossReopen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _ = l.Append(context.Background(), Event{Kind: EventSend, AgentID: "a", Text: "hello", Attrs: map[string]any{"client": "claude-code"}})
+	_, _ = l.Append(context.Background(), event.Event{Kind: event.EventSend, AgentID: "a", Text: "hello", Attrs: map[string]any{"client": "claude-code"}})
 	_ = l.Close()
 	l, err = OpenEventLog(path)
 	if err != nil {
@@ -75,7 +76,7 @@ func TestEventLogPersistsAcrossReopen(t *testing.T) {
 
 func TestEventLogTruncatesLongText(t *testing.T) {
 	l := openTestEvents(t)
-	got, _ := l.Append(context.Background(), Event{Kind: EventReply, Text: strings.Repeat("é", maxEventTextLength)})
+	got, _ := l.Append(context.Background(), event.Event{Kind: event.EventReply, Text: strings.Repeat("é", maxEventTextLength)})
 	if !got[0].Truncated || len(got[0].Text) > maxEventTextLength || !strings.HasSuffix(got[0].Text, "é") {
 		t.Fatalf("truncation broke text: len=%d truncated=%v", len(got[0].Text), got[0].Truncated)
 	}
@@ -84,7 +85,7 @@ func TestEventLogTruncatesLongText(t *testing.T) {
 func TestEventLogSQLIsReadOnly(t *testing.T) {
 	l := openTestEvents(t)
 	ctx := context.Background()
-	_, _ = l.Append(ctx, Event{Kind: EventSend, AgentID: "a", Text: "x"}, Event{Kind: EventSend, AgentID: "b", Text: "y"})
+	_, _ = l.Append(ctx, event.Event{Kind: event.EventSend, AgentID: "a", Text: "x"}, event.Event{Kind: event.EventSend, AgentID: "b", Text: "y"})
 	res, err := l.QuerySQL(ctx, "SELECT agent_id, count(*) AS n FROM events GROUP BY agent_id ORDER BY agent_id;", 10)
 	if err != nil || len(res.Rows) != 2 || res.Columns[1] != "n" || res.Rows[0][0] != "a" {
 		t.Fatalf("select: %+v %v", res, err)
@@ -110,7 +111,7 @@ func TestDiscoveryEvents(t *testing.T) {
 	shell := Pane{Socket: sock, SessionName: "0", PaneID: "%0"}
 
 	first := discoveryEvents(site, "connecting", "healthy", "", nil, []Pane{shell, claude}, false, true)
-	if len(first) != 2 || first[0].Kind != EventSiteStatus || first[1].Kind != EventSessionStart || first[1].Attrs["at_head_startup"] != true {
+	if len(first) != 2 || first[0].Kind != event.EventSiteStatus || first[1].Kind != event.EventSessionStart || first[1].Attrs["at_head_startup"] != true {
 		t.Fatalf("first scan: %+v", first)
 	}
 	if first[1].AgentID != sessionNodeID("bmc-40003", sock, "0") {
@@ -120,7 +121,7 @@ func TestDiscoveryEvents(t *testing.T) {
 	moved := claude
 	moved.CWD, moved.Title = "/b", "two"
 	ev := discoveryEvents(site, "healthy", "healthy", "", []Pane{shell, claude}, []Pane{shell, moved}, true, true)
-	if len(ev) != 2 || ev[0].Kind != EventCWD || ev[0].Text != "/b" || ev[0].Attrs["from"] != "/a" || ev[1].Kind != EventTitle {
+	if len(ev) != 2 || ev[0].Kind != event.EventCWD || ev[0].Text != "/b" || ev[0].Attrs["from"] != "/a" || ev[1].Kind != event.EventTitle {
 		t.Fatalf("changes: %+v", ev)
 	}
 	if ev := discoveryEvents(site, "healthy", "healthy", "", []Pane{claude}, []Pane{claude}, true, true); len(ev) != 0 {
@@ -129,7 +130,7 @@ func TestDiscoveryEvents(t *testing.T) {
 
 	codex := Pane{Socket: sock, SessionName: "new", PaneID: "%5", Agent: "codex"}
 	ev = discoveryEvents(site, "healthy", "healthy", "", []Pane{claude}, []Pane{codex}, true, true)
-	if len(ev) != 2 || ev[0].Kind != EventSessionStart || ev[0].Attrs["at_head_startup"] != nil || ev[1].Kind != EventSessionEnd {
+	if len(ev) != 2 || ev[0].Kind != event.EventSessionStart || ev[0].Attrs["at_head_startup"] != nil || ev[1].Kind != event.EventSessionEnd {
 		t.Fatalf("start/end: %+v", ev)
 	}
 

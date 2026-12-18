@@ -3,6 +3,7 @@ package loom
 import (
 	"context"
 	"encoding/json"
+	"loom/internal/event"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -15,7 +16,7 @@ var eventKindPattern = regexp.MustCompile(`^[a-z][a-z0-9_.-]{0,31}$`)
 // RecordEvents appends events to the log and wakes Notes viewers so an open
 // side pane refreshes. Errors are logged; event recording never blocks callers
 // for long or fails the action that produced the event.
-func (s *Server) RecordEvents(events []Event) []Event {
+func (s *Server) RecordEvents(events []event.Event) []event.Event {
 	if s.Events == nil || len(events) == 0 {
 		return nil
 	}
@@ -100,12 +101,12 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if events == nil {
-			events = []Event{}
+			events = []event.Event{}
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"schema": "loom.events.v1", "events": events})
 	case http.MethodPost:
 		var req struct {
-			Events []Event `json:"events"`
+			Events []event.Event `json:"events"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil || len(req.Events) == 0 || len(req.Events) > 500 {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "events_required", "detail": "send {\"events\":[...]} with 1-500 events"})
@@ -170,14 +171,14 @@ func notesNodeText(n map[string]any) string {
 }
 
 type notesSearchResult struct {
-	Nodes   []string `json:"nodes"`
-	LogHits []Event  `json:"log_hits"`
+	Nodes   []string      `json:"nodes"`
+	LogHits []event.Event `json:"log_hits"`
 }
 
 // searchNotes matches q against graph nodes (substring) and the event log
 // (full text). Log hits come newest first.
 func (s *Server) searchNotes(ctx context.Context, q string, logLimit int) (notesSearchResult, error) {
-	res := notesSearchResult{Nodes: []string{}, LogHits: []Event{}}
+	res := notesSearchResult{Nodes: []string{}, LogHits: []event.Event{}}
 	needle := strings.ToLower(strings.TrimSpace(q))
 	if needle == "" {
 		return res, nil

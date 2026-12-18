@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"loom/internal/event"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,7 +23,7 @@ type ManagerOptions struct {
 	DisableFwd   bool
 	// OnEvents receives lifecycle, cwd/title/tag and activity events. It is
 	// called without the manager lock held.
-	OnEvents func([]Event)
+	OnEvents func([]event.Event)
 }
 
 type SiteState struct {
@@ -56,7 +57,7 @@ type Manager struct {
 	states       map[string]*SiteState
 	forwards     map[string]*Forward
 	activityBusy map[string]bool
-	onEvents     func([]Event)
+	onEvents     func([]event.Event)
 	ctx          context.Context
 	cancel       context.CancelFunc
 	wg           sync.WaitGroup
@@ -180,7 +181,7 @@ func (m *Manager) RefreshSite(ctx context.Context, siteID string) error {
 			m.reconcileForwardsLocked(state)
 		}
 	}
-	var events []Event
+	var events []event.Event
 	if m.onEvents != nil {
 		events = discoveryEvents(site, prevStatus, state.Status, state.Error, prevPanes, d.Panes, scanned, err == nil)
 	}
@@ -189,7 +190,7 @@ func (m *Manager) RefreshSite(ctx context.Context, siteID string) error {
 	return err
 }
 
-func (m *Manager) emit(events []Event) {
+func (m *Manager) emit(events []event.Event) {
 	if len(events) > 0 && m.onEvents != nil {
 		m.onEvents(events)
 	}
@@ -198,10 +199,10 @@ func (m *Manager) emit(events []Event) {
 // discoveryEvents diffs two discoveries of one site. scanned reports whether
 // the site had a successful scan before (in this head process); sessions found
 // on the first scan are recorded with attrs.at_head_startup.
-func discoveryEvents(site Site, prevStatus, status, errText string, prev, next []Pane, scanned, ok bool) []Event {
-	var events []Event
+func discoveryEvents(site Site, prevStatus, status, errText string, prev, next []Pane, scanned, ok bool) []event.Event {
+	var events []event.Event
 	if status != prevStatus && (status == "healthy" || status == "error") {
-		e := Event{SiteID: site.ID, Kind: EventSiteStatus, Source: "discovery", Text: status}
+		e := event.Event{SiteID: site.ID, Kind: event.EventSiteStatus, Source: "discovery", Text: status}
 		if errText != "" {
 			e.Text += ": " + errText
 		}
@@ -225,10 +226,10 @@ func discoveryEvents(site Site, prevStatus, status, errText string, prev, next [
 			continue
 		}
 		agentID := sessionNodeID(site.ID, p.Socket, p.SessionName)
-		base := Event{SiteID: site.ID, AgentID: agentID, PaneID: p.PaneID, Source: "discovery"}
+		base := event.Event{SiteID: site.ID, AgentID: agentID, PaneID: p.PaneID, Source: "discovery"}
 		if !nextSessions[agentID] && !prevSessions[agentID] {
 			e := base
-			e.Kind, e.Text = EventSessionStart, p.SessionName+" · "+p.Agent
+			e.Kind, e.Text = event.EventSessionStart, p.SessionName+" · "+p.Agent
 			e.Attrs = map[string]any{"session": p.SessionName, "agent": p.Agent, "cwd": p.CWD, "title": p.Title}
 			if !scanned {
 				e.Attrs["at_head_startup"] = true
@@ -247,9 +248,9 @@ func discoveryEvents(site Site, prevStatus, status, errText string, prev, next [
 				events = append(events, e)
 			}
 		}
-		change(EventCWD, old.CWD, p.CWD)
-		change(EventTitle, old.Title, p.Title)
-		change(EventTag, old.Tag, p.Tag)
+		change(event.EventCWD, old.CWD, p.CWD)
+		change(event.EventTitle, old.Title, p.Title)
+		change(event.EventTag, old.Tag, p.Tag)
 	}
 	ended := map[string]bool{}
 	for _, p := range prev {
@@ -259,7 +260,7 @@ func discoveryEvents(site Site, prevStatus, status, errText string, prev, next [
 		agentID := sessionNodeID(site.ID, p.Socket, p.SessionName)
 		if !nextSessions[agentID] && !ended[agentID] {
 			ended[agentID] = true
-			events = append(events, Event{SiteID: site.ID, AgentID: agentID, PaneID: p.PaneID, Kind: EventSessionEnd, Source: "discovery", Text: p.SessionName + " · " + p.Agent})
+			events = append(events, event.Event{SiteID: site.ID, AgentID: agentID, PaneID: p.PaneID, Kind: event.EventSessionEnd, Source: "discovery", Text: p.SessionName + " · " + p.Agent})
 		}
 	}
 	return events

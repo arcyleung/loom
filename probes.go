@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"loom/internal/event"
 	"loom/internal/redact"
 	"net"
 	"regexp"
@@ -498,7 +499,7 @@ func probeText(r ProbeResult) string {
 	return string(b) + " " + r.Result + ": " + r.Reason
 }
 
-func probeEvent(r ProbeResult, actor, contractID string) Event {
+func probeEvent(r ProbeResult, actor, contractID string) event.Event {
 	attrs := map[string]any{"probe": r.Probe, "result": r.Result, "reason": r.Reason}
 	if r.Path != "" {
 		attrs["path"] = r.Path
@@ -512,7 +513,7 @@ func probeEvent(r ProbeResult, actor, contractID string) Event {
 	if contractID != "" {
 		attrs["contract_id"] = contractID
 	}
-	return Event{SiteID: r.SiteID, AgentID: r.AgentID, Kind: EventProbe, Source: "probe", Actor: actor, Text: probeText(r), Attrs: attrs}
+	return event.Event{SiteID: r.SiteID, AgentID: r.AgentID, Kind: EventProbe, Source: "probe", Actor: actor, Text: probeText(r), Attrs: attrs}
 }
 
 // storeProbeResults writes probe results into checks. A probe event is

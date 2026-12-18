@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"loom/internal/event"
 	"loom/internal/redact"
 	"os"
 	"strconv"
@@ -302,7 +303,7 @@ func (i *Ingestor) apply(ctx context.Context, site Site, panes []Pane, maps []ma
 		}
 	}
 	byPath := map[string]siteMapping{}
-	var mapEvents []Event
+	var mapEvents []event.Event
 	i.mu.Lock()
 	seen := map[string]bool{}
 	for _, r := range maps {
@@ -337,7 +338,7 @@ func (i *Ingestor) apply(ctx context.Context, site Site, panes []Pane, maps []ma
 		if pm.Error != "" {
 			attrs["error"] = pm.Error
 		}
-		mapEvents = append(mapEvents, Event{SiteID: site.ID, AgentID: pm.AgentID, PaneID: p.PaneID, Kind: EventTranscriptMapping, Source: "ingest", Text: strings.TrimSpace(pm.Status + " " + pm.Path), Attrs: attrs})
+		mapEvents = append(mapEvents, event.Event{SiteID: site.ID, AgentID: pm.AgentID, PaneID: p.PaneID, Kind: EventTranscriptMapping, Source: "ingest", Text: strings.TrimSpace(pm.Status + " " + pm.Path), Attrs: attrs})
 	}
 	for k, m := range i.mappings {
 		if m.SiteID == site.ID && !seen[k] {
@@ -497,7 +498,7 @@ func (i *Ingestor) enforceRawCap(ctx context.Context, run *Run) error {
 		return err
 	}
 	i.logger.Warn("ingest: raw spool over cap; dropped oldest bytes", "site", run.SiteID, "run", run.RunID, "from", from, "to", to, "cap", i.rawMax)
-	_, err = i.log.Append(ctx, Event{SiteID: run.SiteID, AgentID: run.AgentID, PaneID: paneIDFromKey(run.PaneKey), Kind: EventRawDropped, Source: "ingest",
+	_, err = i.log.Append(ctx, event.Event{SiteID: run.SiteID, AgentID: run.AgentID, PaneID: paneIDFromKey(run.PaneKey), Kind: EventRawDropped, Source: "ingest",
 		Text: fmt.Sprintf("dropped %d raw bytes over the %d MB cap", to-from, i.rawMax>>20), Attrs: map[string]any{"run_id": run.RunID, "from": from, "to": to}})
 	return err
 }

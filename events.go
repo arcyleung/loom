@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"loom/internal/event"
 	"loom/internal/redact"
 	"net/url"
 	"os"
@@ -26,40 +27,7 @@ import (
 // the event happened according to its source (it may come from a remote clock
 // for ingested events); observed_ts is when the head recorded it.
 
-// Event kinds recorded by the head.
-const (
-	EventSend          = "send"
-	EventAsk           = "ask"
-	EventReply         = "reply"
-	EventTimeout       = "timeout"
-	EventActivity      = "activity"
-	EventCWD           = "cwd"
-	EventTitle         = "title"
-	EventTag           = "tag"
-	EventSessionStart  = "session_start"
-	EventSessionEnd    = "session_end"
-	EventSiteStatus    = "site_status"
-	EventSettings      = "settings"
-	maxEventTextLength = 8 << 10
-)
-
-type Event struct {
-	Seq        int64          `json:"seq"`
-	TS         time.Time      `json:"ts"`
-	ObservedTS time.Time      `json:"observed_ts"`
-	SiteID     string         `json:"site_id,omitempty"`
-	AgentID    string         `json:"agent_id,omitempty"`
-	PaneID     string         `json:"pane_id,omitempty"`
-	Kind       string         `json:"kind"`
-	Source     string         `json:"source,omitempty"` // discovery, activity, mcp, ingest, ...
-	Actor      string         `json:"actor,omitempty"`  // e.g. MCP client name
-	Repo       string         `json:"repo,omitempty"`
-	Ref        string         `json:"ref,omitempty"`
-	Commit     string         `json:"commit,omitempty"`
-	Text       string         `json:"text,omitempty"`
-	Truncated  bool           `json:"truncated,omitempty"`
-	Attrs      map[string]any `json:"attrs,omitempty"`
-}
+const maxEventTextLength = 8 << 10
 
 // EventQuery filters events. Zero values mean "no filter". Results are in
 // ascending seq order unless Desc is set.
@@ -206,7 +174,7 @@ func (l *EventLog) Close() error {
 	return err
 }
 
-func clampEventText(e *Event) {
+func clampEventText(e *event.Event) {
 	if len(e.Text) > maxEventTextLength {
 		cut := maxEventTextLength
 		for cut > 0 && !redact.IsRuneStart(e.Text[cut]) {
@@ -218,7 +186,7 @@ func clampEventText(e *Event) {
 
 // Append records events in one transaction and returns them with Seq and
 // ObservedTS filled in. A zero TS defaults to the observation time.
-func (l *EventLog) Append(ctx context.Context, events ...Event) ([]Event, error) {
+func (l *EventLog) Append(ctx context.Context, events ...event.Event) ([]event.Event, error) {
 	if len(events) == 0 {
 		return nil, nil
 	}
@@ -232,7 +200,7 @@ func (l *EventLog) Append(ctx context.Context, events ...Event) ([]Event, error)
 		return nil, err
 	}
 	defer ins.Close()
-	out := make([]Event, len(events))
+	out := make([]event.Event, len(events))
 	for i, e := range events {
 		if out[i], err = ins.insert(ctx, e); err != nil {
 			return nil, err
@@ -258,7 +226,7 @@ func newEventInserter(ctx context.Context, tx *sql.Tx) (*eventInserter, error) {
 
 func (ins *eventInserter) Close() error { return ins.stmt.Close() }
 
-func (ins *eventInserter) insert(ctx context.Context, e Event) (Event, error) {
+func (ins *eventInserter) insert(ctx context.Context, e event.Event) (event.Event, error) {
 	if e.Kind == "" {
 		return e, fmt.Errorf("event kind is required")
 	}
@@ -297,7 +265,7 @@ func ftsQuery(text string) string {
 
 const eventColumns = `seq, ts, observed_ts, site_id, agent_id, pane_id, kind, source, actor, repo, ref, commit_sha, text, truncated, attrs`
 
-func (l *EventLog) Query(ctx context.Context, q EventQuery) ([]Event, error) {
+func (l *EventLog) Query(ctx context.Context, q EventQuery) ([]event.Event, error) {
 	var where []string
 	var args []any
 	if len(q.AgentIDs) > 0 {
@@ -357,9 +325,9 @@ func (l *EventLog) Query(ctx context.Context, q EventQuery) ([]Event, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []Event
+	var out []event.Event
 	for rows.Next() {
-		var e Event
+		var e event.Event
 		var ts, obs string
 		var attrs sql.NullString
 		if err := rows.Scan(&e.Seq, &ts, &obs, &e.SiteID, &e.AgentID, &e.PaneID, &e.Kind, &e.Source, &e.Actor, &e.Repo, &e.Ref, &e.Commit, &e.Text, &e.Truncated, &attrs); err != nil {

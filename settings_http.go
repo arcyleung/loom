@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"loom/internal/event"
 	"loom/internal/redact"
 	"loom/internal/settings"
 	"net/http"
@@ -61,7 +62,7 @@ func (s *Server) logSettingsChange(ctx context.Context, ch settings.SettingsChan
 	if s.Events == nil {
 		return
 	}
-	if _, err := s.Events.Append(ctx, Event{Kind: EventSettings, Source: "ui", Actor: "human", Text: text,
+	if _, err := s.Events.Append(ctx, event.Event{Kind: event.EventSettings, Source: "ui", Actor: "human", Text: text,
 		Attrs: map[string]any{"changed": ch.Changed, "enabled": ch.Enabled, "enabled_before": ch.EnabledBefore}}); err != nil {
 		s.Log.Warn("settings event not recorded", "error", err)
 	}

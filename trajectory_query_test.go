@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"loom/internal/event"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -164,7 +165,7 @@ func TestEventLogFileModes(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer l.Close()
-	if _, err := l.Append(context.Background(), Event{Kind: EventTag, Text: "x"}); err != nil {
+	if _, err := l.Append(context.Background(), event.Event{Kind: event.EventTag, Text: "x"}); err != nil {
 		t.Fatal(err)
 	}
 	for _, p := range []string{path, path + "-wal", path + "-shm"} {

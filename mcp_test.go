@@ -3,6 +3,7 @@ package loom
 import (
 	"context"
 	"encoding/json"
+	"loom/internal/event"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -178,7 +179,7 @@ func TestMCPListAgentsAndScreen(t *testing.T) {
 
 func TestMCPQueryEventsSQL(t *testing.T) {
 	s, h := liveLayoutServer(t)
-	s.RecordEvents([]Event{{Kind: "git_push", AgentID: "agent-10", Repo: "sdxl"}, {Kind: "ci", Repo: "sdxl", Text: "pipeline started"}, {Kind: EventCWD, AgentID: "agent-20", Text: "/tmp/ws"}})
+	s.RecordEvents([]event.Event{{Kind: "git_push", AgentID: "agent-10", Repo: "sdxl"}, {Kind: "ci", Repo: "sdxl", Text: "pipeline started"}, {Kind: event.EventCWD, AgentID: "agent-20", Text: "/tmp/ws"}})
 	res := callTool(t, h, "query_events_sql", map[string]any{"sql": "SELECT seq, kind FROM events WHERE seq > (SELECT seq FROM events WHERE kind='git_push') ORDER BY seq"})
 	if got := mustJSON(res["structuredContent"].(map[string]any)["rows"]); got != `[[2,"ci"],[3,"cwd"]]` {
 		t.Fatalf("sql rows: %s", got)

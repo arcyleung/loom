@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"loom/internal/event"
 	"loom/internal/redact"
 	"strings"
 	"time"
@@ -238,7 +239,7 @@ func promptSource(ctx context.Context, tx *sql.Tx, agentID, raw string) string {
 		return "terminal"
 	}
 	var one int
-	err := tx.QueryRowContext(ctx, `SELECT 1 FROM events WHERE agent_id = ? AND kind IN (?, ?) AND trim(text) = ? LIMIT 1`, agentID, EventSend, EventAsk, raw).Scan(&one)
+	err := tx.QueryRowContext(ctx, `SELECT 1 FROM events WHERE agent_id = ? AND kind IN (?, ?) AND trim(text) = ? LIMIT 1`, agentID, event.EventSend, event.EventAsk, raw).Scan(&one)
 	if err == nil {
 		return "mcp"
 	}
@@ -250,7 +251,7 @@ func promptSource(ctx context.Context, tx *sql.Tx, agentID, raw string) string {
 // number of events written.
 func applyTrajOps(ctx context.Context, tx *sql.Tx, ins *eventInserter, run *Run, ops []trajOp) (int, error) {
 	n := 0
-	base := Event{SiteID: run.SiteID, AgentID: run.AgentID, PaneID: paneIDFromKey(run.PaneKey), Source: "transcript"}
+	base := event.Event{SiteID: run.SiteID, AgentID: run.AgentID, PaneID: paneIDFromKey(run.PaneKey), Source: "transcript"}
 	event := func(kind string, ts time.Time, text, commit string, attrs map[string]any) (int64, error) {
 		e := base
 		e.Kind, e.TS, e.Text, e.Commit, e.Attrs = kind, tsOrNow(ts), text, commit, attrs

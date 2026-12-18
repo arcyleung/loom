@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"loom/internal/event"
 	"loom/internal/settings"
 	"net/http"
 	"os"
@@ -37,7 +38,7 @@ func main() {
 	}
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	var server *loom.Server
-	manager, err := loom.NewManager(cfg, loom.ManagerOptions{OnEvents: func(events []loom.Event) {
+	manager, err := loom.NewManager(cfg, loom.ManagerOptions{OnEvents: func(events []event.Event) {
 		if server != nil {
 			server.RecordEvents(events)
 		}

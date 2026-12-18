@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"flag"
+	"loom/internal/event"
 	"loom/internal/redact"
 	"os"
 	"path/filepath"
@@ -124,7 +125,7 @@ func ingestFixture(t *testing.T, fixture, agent string, maxBytes int64, beforeSc
 func TestParseClaudeGolden(t *testing.T) {
 	// A prompt Loom itself sent over MCP is attributed to "mcp".
 	sent := func(l *EventLog, agentID string) {
-		if _, err := l.Append(context.Background(), Event{AgentID: agentID, Kind: EventSend, Text: "fetch the release notes"}); err != nil {
+		if _, err := l.Append(context.Background(), event.Event{AgentID: agentID, Kind: event.EventSend, Text: "fetch the release notes"}); err != nil {
 			t.Fatal(err)
 		}
 	}

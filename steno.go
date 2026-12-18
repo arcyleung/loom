@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"loom/internal/event"
 	"loom/internal/redact"
 	"loom/internal/settings"
 	"net/http"
@@ -811,7 +812,7 @@ func (s *Stenographer) commit(ctx context.Context, job *StenoJob, b StenoBacklog
 			if _, err := tx.ExecContext(ctx, `UPDATE turns SET transcribed_at=?, steno_job_id=? WHERE turn_id=?`, formatTS(meta.TranscribedAt), job.JobID, wt.TurnID); err != nil {
 				return err
 			}
-			if _, err := ins.insert(ctx, Event{SiteID: wt.SiteID, AgentID: b.AgentID, Kind: EventTranscribed, Source: "stenographer", Actor: author, Text: turnTitle(wt.Prompt, wt.RunTitle),
+			if _, err := ins.insert(ctx, event.Event{SiteID: wt.SiteID, AgentID: b.AgentID, Kind: EventTranscribed, Source: "stenographer", Actor: author, Text: turnTitle(wt.Prompt, wt.RunTitle),
 				Attrs: map[string]any{"turn_id": wt.TurnID, "run_id": wt.RunID, "job_id": job.JobID, "contracts": n}}); err != nil {
 				return err
 			}
@@ -869,7 +870,7 @@ func (s *Stenographer) discardTranscribed(ctx context.Context, runID string) err
 	if err != nil || to <= from {
 		return err
 	}
-	_, err = s.log.Append(ctx, Event{SiteID: siteID, AgentID: agentID, Kind: EventRawDiscarded, Source: "stenographer", Text: fmt.Sprintf("discarded %d transcribed bytes", to-from),
+	_, err = s.log.Append(ctx, event.Event{SiteID: siteID, AgentID: agentID, Kind: EventRawDiscarded, Source: "stenographer", Text: fmt.Sprintf("discarded %d transcribed bytes", to-from),
 		Attrs: map[string]any{"run_id": runID, "from": from, "to": to}})
 	return err
 }

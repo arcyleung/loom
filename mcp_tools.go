@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"loom/internal/event"
 	"loom/internal/redact"
 	"sort"
 	"strings"
@@ -130,8 +131,8 @@ func userNotes(data map[string]any, nodeID string) []string {
 
 type agentSummary struct {
 	AgentPane
-	Notes       []string `json:"notes,omitempty"`
-	LastMessage *Event   `json:"last_message,omitempty"`
+	Notes       []string     `json:"notes,omitempty"`
+	LastMessage *event.Event `json:"last_message,omitempty"`
 }
 
 func (s *Server) summarizeAgents(ctx context.Context, agents []AgentPane) []agentSummary {
@@ -140,7 +141,7 @@ func (s *Server) summarizeAgents(ctx context.Context, agents []AgentPane) []agen
 	for _, a := range agents {
 		sum := agentSummary{AgentPane: a, Notes: userNotes(data, a.AgentID)}
 		if s.Events != nil {
-			if evs, err := s.Events.Query(ctx, EventQuery{AgentIDs: []string{a.AgentID}, Kinds: []string{EventSend, EventAsk, EventReply, EventTimeout}, Desc: true, Limit: 1}); err == nil && len(evs) == 1 {
+			if evs, err := s.Events.Query(ctx, EventQuery{AgentIDs: []string{a.AgentID}, Kinds: []string{event.EventSend, event.EventAsk, event.EventReply, event.EventTimeout}, Desc: true, Limit: 1}); err == nil && len(evs) == 1 {
 				e := evs[0]
 				e.Text = truncateRunes(e.Text, 500)
 				sum.LastMessage = &e
@@ -406,7 +407,7 @@ func (s *Server) toolQueryEvents(ctx context.Context, _ *mcpCall, args json.RawM
 		return nil, err
 	}
 	if evs == nil {
-		evs = []Event{}
+		evs = []event.Event{}
 	}
 	return map[string]any{"events": evs}, nil
 }

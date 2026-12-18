@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"loom/internal/event"
 	"loom/internal/settings"
 	"net/http"
 	"net/http/httptest"
@@ -259,7 +260,7 @@ func TestSettingsHTTPAndMCP(t *testing.T) {
 		t.Fatalf("steno_status = %s", out)
 	}
 	// The settings event names the fields, not their values.
-	evs, _ := s.Events.Query(context.Background(), EventQuery{Kinds: []string{EventSettings}})
+	evs, _ := s.Events.Query(context.Background(), EventQuery{Kinds: []string{event.EventSettings}})
 	if len(evs) != 1 || !strings.Contains(evs[0].Text, "host, key, model") || !strings.Contains(evs[0].Text, "turned on") || evs[0].Attrs["enabled"] != true {
 		t.Fatalf("settings events: %s", mustJSON(evs))
 	}

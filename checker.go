@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"loom/internal/event"
 	"loom/internal/redact"
 	"path"
 	"strings"
@@ -423,7 +424,7 @@ func storeCheck(ctx context.Context, tx *sql.Tx, ins *eventInserter, c Contract,
 		if v.Seq > 0 {
 			attrs["evidence_seq"] = v.Seq
 		}
-		if _, err := ins.insert(ctx, Event{SiteID: subj.SiteID, AgentID: subj.AgentID, Kind: EventViolation, Source: "checker", Text: c.Kind + " " + string(c.Clause) + " failed: " + v.Reason, Attrs: attrs}); err != nil {
+		if _, err := ins.insert(ctx, event.Event{SiteID: subj.SiteID, AgentID: subj.AgentID, Kind: EventViolation, Source: "checker", Text: c.Kind + " " + string(c.Clause) + " failed: " + v.Reason, Attrs: attrs}); err != nil {
 			return err
 		}
 	}

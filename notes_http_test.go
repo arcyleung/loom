@@ -2,6 +2,7 @@ package loom
 
 import (
 	"encoding/json"
+	"loom/internal/event"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -67,7 +68,7 @@ func TestEventsHTTPIngestQueryAndSearch(t *testing.T) {
 	if code, _ := doJSON(t, h, http.MethodPost, "/api/v1/events", `{"events":[{"kind":"Bad Kind"}]}`); code != 400 {
 		t.Fatalf("bad kind accepted: %d", code)
 	}
-	s.RecordEvents([]Event{{Kind: EventActivity, AgentID: "agent-20", Text: "working"}})
+	s.RecordEvents([]event.Event{{Kind: event.EventActivity, AgentID: "agent-20", Text: "working"}})
 	code, got = doJSON(t, h, http.MethodGet, "/api/v1/events?after=1&order=asc", "")
 	if code != 200 || len(got["events"].([]any)) != 1 || !strings.Contains(mustJSON(got), `"agent_id":"agent-20"`) {
 		t.Fatalf("query after: %d %v", code, got)

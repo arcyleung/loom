@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"loom/internal/event"
 	"loom/internal/redact"
 	"regexp"
 	"sort"
@@ -468,7 +469,7 @@ func contractEvent(ctx context.Context, ins *eventInserter, c Contract, action, 
 	if desc == "" {
 		desc = c.Text
 	}
-	_, err := ins.insert(ctx, Event{Kind: EventContract, Source: "checker", Actor: actor, Text: action + " " + c.Kind + " " + desc,
+	_, err := ins.insert(ctx, event.Event{Kind: EventContract, Source: "checker", Actor: actor, Text: action + " " + c.Kind + " " + desc,
 		Attrs: map[string]any{"contract_id": c.ID, "action": action, "scope": c.Scope, "scope_ref": c.ScopeRef, "status": c.Status}})
 	return err
 }

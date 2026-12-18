@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"loom/internal/event"
 	"strings"
 	"time"
 )
@@ -250,7 +251,7 @@ func (s *Server) mcpWriteTools(withAgent func(map[string]any) map[string]any) []
 				if err != nil {
 					return nil, err
 				}
-				evs := s.RecordEvents([]Event{{SiteID: agent.SiteID, AgentID: agent.AgentID, PaneID: agent.PaneID, Kind: EventSend, Source: "mcp", Actor: call.client, Text: a.Text, Attrs: map[string]any{"submit": submit, "force": a.Force}}})
+				evs := s.RecordEvents([]event.Event{{SiteID: agent.SiteID, AgentID: agent.AgentID, PaneID: agent.PaneID, Kind: event.EventSend, Source: "mcp", Actor: call.client, Text: a.Text, Attrs: map[string]any{"submit": submit, "force": a.Force}}})
 				out := map[string]any{"sent": true, "agent_id": agent.AgentID, "site_id": agent.SiteID, "pane_id": agent.PaneID}
 				if len(evs) == 1 {
 					out["seq"] = evs[0].Seq
@@ -311,7 +312,7 @@ func (s *Server) toolAskAgent(ctx context.Context, call *mcpCall, args json.RawM
 		return nil, err
 	}
 	sent := time.Now()
-	s.RecordEvents([]Event{{SiteID: agent.SiteID, AgentID: agent.AgentID, PaneID: agent.PaneID, Kind: EventAsk, Source: "mcp", Actor: call.client, Text: a.Text, Attrs: map[string]any{"timeout_s": int(timeout / time.Second)}}})
+	s.RecordEvents([]event.Event{{SiteID: agent.SiteID, AgentID: agent.AgentID, PaneID: agent.PaneID, Kind: event.EventAsk, Source: "mcp", Actor: call.client, Text: a.Text, Attrs: map[string]any{"timeout_s": int(timeout / time.Second)}}})
 
 	// Wait for working -> idle. Activity is sampled every 2s; an agent that
 	// never shows "working" within 20s is treated as done (instant answer or
@@ -349,11 +350,11 @@ wait:
 	defer cancel()
 	after := s.Manager.CapturePanes(capCtx, []AgentPane{agent}, 300)[captureKey(agent)]
 	reply := trimTUIFooter(compactScreen(replyAfterPrompt(before, after, a.Text)))
-	kind := EventReply
+	kind := event.EventReply
 	if status != "done" {
-		kind = EventTimeout
+		kind = event.EventTimeout
 	}
-	evs := s.RecordEvents([]Event{{SiteID: agent.SiteID, AgentID: agent.AgentID, PaneID: agent.PaneID, Kind: kind, Source: "mcp", Actor: call.client, Text: reply, Attrs: map[string]any{"waited_s": int(time.Since(sent).Seconds())}}})
+	evs := s.RecordEvents([]event.Event{{SiteID: agent.SiteID, AgentID: agent.AgentID, PaneID: agent.PaneID, Kind: kind, Source: "mcp", Actor: call.client, Text: reply, Attrs: map[string]any{"waited_s": int(time.Since(sent).Seconds())}}})
 	out := map[string]any{"status": status, "agent_id": agent.AgentID, "site_id": agent.SiteID, "pane_id": agent.PaneID, "waited": time.Since(sent).Round(time.Second).String(), "reply": reply}
 	if len(evs) == 1 {
 		out["seq"] = evs[0].Seq

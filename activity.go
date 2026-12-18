@@ -3,6 +3,7 @@ package loom
 import (
 	"context"
 	"fmt"
+	"loom/internal/event"
 	"strconv"
 	"strings"
 	"time"
@@ -140,7 +141,7 @@ func (m *Manager) PollActivity(ctx context.Context, siteID string) error {
 		samples = parseActivity(string(out), len(targets))
 	}
 	now := time.Now().UTC()
-	var events []Event
+	var events []event.Event
 	defer func() { m.emit(events) }() // runs after the unlock below
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -154,7 +155,7 @@ func (m *Manager) PollActivity(ctx context.Context, siteID string) error {
 		prev, had := state.Activity[key]
 		next[key] = nextActivity(prev, had, p.Agent, s, now)
 		if had && prev.State != next[key].State {
-			events = append(events, Event{SiteID: siteID, AgentID: sessionNodeID(siteID, p.Socket, p.SessionName), PaneID: p.PaneID, Kind: EventActivity, Source: "activity", Text: next[key].State, Attrs: map[string]any{"from": prev.State, "agent": p.Agent}})
+			events = append(events, event.Event{SiteID: siteID, AgentID: sessionNodeID(siteID, p.Socket, p.SessionName), PaneID: p.PaneID, Kind: event.EventActivity, Source: "activity", Text: next[key].State, Attrs: map[string]any{"from": prev.State, "agent": p.Agent}})
 		}
 	}
 	state.Activity = next
