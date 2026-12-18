@@ -79,7 +79,7 @@ func (s *Server) mcpTools() []mcpTool {
 		},
 		{
 			name: "query_events_sql", title: "SQL over event log",
-			description: "Run one read-only SQLite SELECT over the event log for ad-hoc analysis. Table events(seq INTEGER PRIMARY KEY, ts TEXT, observed_ts TEXT, site_id, agent_id, pane_id, kind, source, actor, repo, ref, commit_sha, text TEXT, truncated INTEGER, attrs TEXT JSON). Timestamps are fixed-width UTC 'YYYY-MM-DDTHH:MM:SS.nnnnnnnnnZ' strings, so they compare as text. Full text: events_fts(text) with rowid = seq, e.g. seq IN (SELECT rowid FROM events_fts WHERE events_fts MATCH 'sdxl*'). Order by seq for causal order.",
+			description: "Run one read-only SQLite SELECT over the event log for ad-hoc analysis. Table events(seq INTEGER PRIMARY KEY, ts TEXT, observed_ts TEXT, site_id, agent_id, pane_id, kind, source, actor, repo, ref, commit_sha, text TEXT, truncated INTEGER, attrs TEXT JSON). Timestamps are fixed-width UTC 'YYYY-MM-DDTHH:MM:SS.nnnnnnnnnZ' strings, so they compare as text. Full text: events_fts(text) with rowid = seq, e.g. seq IN (SELECT rowid FROM events_fts WHERE events_fts MATCH 'sdxl*'). Order by seq for causal order. Trajectory tables in the same database: runs, turns, steps, effects (seq = the event's seq), contracts(contract_id, scope, scope_ref, turn_id, kind, clause JSON, author, status, ...) and checks(check_id, contract_id, agent_id, site_id, turn_id, step_id, result pass|fail|unknown, evidence_seq, reason, detail JSON, checked_at).",
 			schema: objSchema([]string{"sql"}, map[string]any{
 				"sql":      strProp("a single SELECT or WITH ... SELECT statement"),
 				"max_rows": intProp("row cap (default 200)", 1, 1000),
@@ -87,6 +87,8 @@ func (s *Server) mcpTools() []mcpTool {
 			handler: s.toolQuerySQL,
 		},
 	}
+	tools = append(tools, s.mcpContractTools()...)
+	tools = append(tools, s.mcpProbeTools()...)
 	return append(tools, s.mcpWriteTools(withAgent)...)
 }
 

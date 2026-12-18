@@ -503,6 +503,7 @@ func (i *Ingestor) parseRun(ctx context.Context, tx *sql.Tx, ins *eventInserter,
 	if err != nil {
 		return n, err
 	}
+	i.checkParsed(ctx, tx, ins, run, p.ops)
 	if p.title != "" {
 		run.Title = p.clean(p.title, 300)
 	}
@@ -520,4 +521,24 @@ func (i *Ingestor) redactText(s string) string {
 		return redactSecrets(s)
 	}
 	return s
+}
+
+// checkParsed runs the checker over the turns a parse touched, in the same
+// transaction, so invariant violations are recorded within the scan that
+// ingested the step. A checker failure is rolled back to a savepoint and
+// logged; it never blocks ingestion.
+func (i *Ingestor) checkParsed(ctx context.Context, tx *sql.Tx, ins *eventInserter, run *Run, ops []trajOp) {
+	turns := touchedTurns(ops)
+	if len(turns) == 0 {
+		return
+	}
+	if _, err := tx.ExecContext(ctx, `SAVEPOINT checker`); err != nil {
+		i.logger.Warn("checker: savepoint failed", "error", err)
+		return
+	}
+	if err := checkTurnsTx(ctx, tx, ins, turns); err != nil {
+		i.logger.Warn("checker: check failed", "site", run.SiteID, "run", run.RunID, "error", err)
+		_, _ = tx.ExecContext(ctx, `ROLLBACK TO checker`)
+	}
+	_, _ = tx.ExecContext(ctx, `RELEASE checker`)
 }

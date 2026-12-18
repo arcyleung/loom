@@ -149,7 +149,7 @@ func OpenEventLog(path string) (*EventLog, error) {
 		return nil, fmt.Errorf("open event log: %w", err)
 	}
 	w.SetMaxOpenConns(1)
-	if _, err := w.Exec(eventsSchema + trajectorySchema); err != nil {
+	if _, err := w.Exec(eventsSchema + trajectorySchema + contractsSchema); err != nil {
 		_ = w.Close()
 		return nil, fmt.Errorf("init event log schema: %w", err)
 	}
