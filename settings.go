@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"loom/internal/fsutil"
 	"net/url"
 	"os"
 	"slices"
@@ -564,7 +565,7 @@ func (s *SettingsStore) Update(p SettingsPatch) (SettingsChange, error) {
 			b, _ := json.Marshal(v)
 			f.Stenographer[k] = b
 		}
-		if err := writeFileAtomic(s.path, f); err != nil {
+		if err := fsutil.WriteFileAtomic(s.path, f); err != nil {
 			s.mu.Unlock()
 			return SettingsChange{}, fmt.Errorf("save settings: %w", err)
 		}
