@@ -8,6 +8,7 @@ import (
 	"loom/internal/event"
 	"loom/internal/fleet"
 	"loom/internal/notes"
+	"loom/internal/server"
 	"loom/internal/settings"
 	"loom/internal/trajectory"
 	"net/http"
@@ -18,8 +19,6 @@ import (
 	"strings"
 	"syscall"
 	"time"
-
-	"loom"
 )
 
 func main() {
@@ -40,17 +39,17 @@ func main() {
 		os.Exit(2)
 	}
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
-	var server *loom.Server
+	var srv *server.Server
 	manager, err := fleet.NewManager(cfg, fleet.ManagerOptions{OnEvents: func(events []event.Event) {
-		if server != nil {
-			server.RecordEvents(events)
+		if srv != nil {
+			srv.RecordEvents(events)
 		}
 	}})
 	if err != nil {
 		logger.Error("manager initialization failed", "error", err)
 		os.Exit(2)
 	}
-	server, err = loom.NewServer(manager, logger)
+	srv, err = server.NewServer(manager, logger)
 	if err != nil {
 		logger.Error("server initialization failed", "error", err)
 		os.Exit(2)
@@ -66,19 +65,19 @@ func main() {
 		logger.Error("notes store initialization failed", "error", err)
 		os.Exit(2)
 	}
-	server.Notes = notes
+	srv.Notes = notes
 	events, err := trajectory.OpenEventLog(eventsPath)
 	if err != nil {
 		logger.Error("event log initialization failed", "error", err)
 		os.Exit(2)
 	}
 	defer events.Close()
-	server.Events = events
-	server.MCP = loom.MCPOptions{Enabled: *mcpEnabled, ReadOnly: *mcpReadOnly}
+	srv.Events = events
+	srv.MCP = server.MCPOptions{Enabled: *mcpEnabled, ReadOnly: *mcpReadOnly}
 	if *mcpEnabled {
 		logger.Info("mcp endpoint enabled", "path", "/mcp", "readonly", *mcpReadOnly)
 	}
-	logger.Info("loom login token generated", "token", server.Token, "login", "http://"+*listen+"/login", "listen", *listen)
+	logger.Info("loom login token generated", "token", srv.Token, "login", "http://"+*listen+"/login", "listen", *listen)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	manager.Start(ctx)
@@ -92,7 +91,7 @@ func main() {
 		if rawMax <= 0 {
 			rawMax = -1
 		}
-		ingestor, err := trajectory.NewIngestor(manager, events, trajectory.IngestOptions{SpoolDir: spoolDir, MaxBytes: envInt64("LOOM_INGEST_MAX_BYTES", 0), RawMaxBytes: rawMax, Redact: envBool("LOOM_REDACT", true), Logger: logger, Notify: server.NotifyNotes})
+		ingestor, err := trajectory.NewIngestor(manager, events, trajectory.IngestOptions{SpoolDir: spoolDir, MaxBytes: envInt64("LOOM_INGEST_MAX_BYTES", 0), RawMaxBytes: rawMax, Redact: envBool("LOOM_REDACT", true), Logger: logger, Notify: srv.NotifyNotes})
 		if err != nil {
 			logger.Error("ingest initialization failed", "error", err)
 			os.Exit(2)
@@ -120,29 +119,29 @@ func main() {
 		logger.Error("settings initialization failed", "error", err)
 		os.Exit(2)
 	}
-	server.Settings = settings
-	steno, err := trajectory.NewStenographer(events, trajectory.StenoOptions{Off: true, Spool: spool, Logger: logger, Notify: server.NotifyNotes})
+	srv.Settings = settings
+	steno, err := trajectory.NewStenographer(events, trajectory.StenoOptions{Off: true, Spool: spool, Logger: logger, Notify: srv.NotifyNotes})
 	if err != nil {
 		logger.Error("stenographer initialization failed", "error", err)
 		os.Exit(2)
 	}
 	steno.Reconfigure(settings.StenoConfig())
 	settings.OnStenoChange(steno.Reconfigure)
-	server.Steno = steno
+	srv.Steno = steno
 	steno.Start(ctx)
 	defer steno.Close()
 	if st, err := steno.Status(ctx); err == nil {
 		logger.Info("stenographer configured", "enabled", st.Enabled, "switch", st.Switch, "reason", st.DisabledReason, "backend", st.Backend, "model", st.Model, "every", st.Every, "every_steps", st.EverySteps, "daily_tokens", st.DailyTokens)
 	}
 	if envBool("LOOM_PROBES", true) {
-		prober := trajectory.NewProber(manager, events, trajectory.ProberOptions{Every: envDuration("LOOM_PROBE_EVERY", 0), Concurrency: int(envInt64("LOOM_PROBE_CONCURRENCY", 0)), Logger: logger, Notify: server.NotifyNotes})
-		server.Prober = prober
+		prober := trajectory.NewProber(manager, events, trajectory.ProberOptions{Every: envDuration("LOOM_PROBE_EVERY", 0), Concurrency: int(envInt64("LOOM_PROBE_CONCURRENCY", 0)), Logger: logger, Notify: srv.NotifyNotes})
+		srv.Prober = prober
 		prober.Start(ctx)
 		defer prober.Close()
 		logger.Info("read-only probes enabled")
 	}
-	go server.Run(ctx)
-	httpServer := &http.Server{Addr: *listen, Handler: server.Handler(), ReadHeaderTimeout: 5 * time.Second}
+	go srv.Run(ctx)
+	httpServer := &http.Server{Addr: *listen, Handler: srv.Handler(), ReadHeaderTimeout: 5 * time.Second}
 	go func() {
 		<-ctx.Done()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

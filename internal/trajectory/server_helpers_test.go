@@ -3,8 +3,8 @@ package trajectory_test
 import (
 	"context"
 	"encoding/json"
-	"loom"
 	"loom/internal/fleet"
+	"loom/internal/server"
 	"loom/internal/trajectory"
 	"net/http"
 	"net/http/httptest"
@@ -47,18 +47,18 @@ const liveSock = "/tmp/tmux-1000/default"
 
 var bearer = map[string]string{"Authorization": "Bearer test-token"}
 
-func testServer(t *testing.T) (*loom.Server, http.Handler) {
+func testServer(t *testing.T) (*server.Server, http.Handler) {
 	t.Helper()
 	t.Setenv("LOOM_TOKEN", "test-token")
 	m := &fleet.Manager{States: map[string]*fleet.SiteState{}}
-	s, err := loom.NewServer(m, nil)
+	s, err := server.NewServer(m, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return s, s.Handler()
 }
 
-func liveLayoutServer(t *testing.T) (*loom.Server, http.Handler) {
+func liveLayoutServer(t *testing.T) (*server.Server, http.Handler) {
 	t.Helper()
 	s, _ := testServer(t)
 	now := time.Now().UTC()
