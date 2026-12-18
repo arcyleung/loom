@@ -12,6 +12,9 @@ services:
     # (e.g. a local cntlm on 127.0.0.1:3128 set in ~/.codex/.env). Loom listens
     # directly on host port ${LOOM_PORT:-4567}.
     network_mode: host
+    # Run tini as PID 1 so orphaned ssh processes (ControlPersist masters,
+    # forwards) are reaped instead of piling up as zombies.
+    init: true
     command: ["--config", "/app/hosts.yaml", "--listen", "0.0.0.0:${LOOM_PORT:-4567}"]
     environment:
       LOOM_TOKEN: "${LOOM_TOKEN:-}"
