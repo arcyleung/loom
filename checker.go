@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"loom/internal/redact"
 	"path"
 	"strings"
 	"time"
@@ -291,7 +292,7 @@ func evalClause(c Clause, s evalScope) verdict {
 			if e.Kind == EffectExec && strings.Contains(normalizeCommand(e.Target), needle) {
 				last = &s.effects[i]
 				if c.Kind == ClauseCommandRan {
-					return verdict{Result: ResultPass, Seq: e.Seq, StepID: e.StepID, Reason: "ran: " + clipHead(e.Target, 200)}
+					return verdict{Result: ResultPass, Seq: e.Seq, StepID: e.StepID, Reason: "ran: " + redact.ClipHead(e.Target, 200)}
 				}
 			}
 		}
@@ -299,7 +300,7 @@ func evalClause(c Clause, s evalScope) verdict {
 			return s.presence("no command matching " + c.Str)
 		}
 		ok, how := effectExitOK(*last)
-		v := verdict{Seq: last.Seq, StepID: last.StepID, Reason: how + ": " + clipHead(last.Target, 200)}
+		v := verdict{Seq: last.Seq, StepID: last.StepID, Reason: how + ": " + redact.ClipHead(last.Target, 200)}
 		switch {
 		case ok:
 			v.Result = ResultPass
@@ -317,7 +318,7 @@ func evalClause(c Clause, s evalScope) verdict {
 			}
 			cmd := normalizeCommand(e.Target)
 			if (c.Re != nil && c.Re.MatchString(e.Target)) || (c.Re == nil && strings.Contains(cmd, needle)) {
-				return verdict{Result: ResultFail, Seq: e.Seq, StepID: e.StepID, Reason: "ran: " + clipHead(e.Target, 200)}
+				return verdict{Result: ResultFail, Seq: e.Seq, StepID: e.StepID, Reason: "ran: " + redact.ClipHead(e.Target, 200)}
 			}
 		}
 		return s.absence("no matching command")
@@ -349,7 +350,7 @@ func evalClause(c Clause, s evalScope) verdict {
 			if limit, ok := c.Counts[e.Kind]; ok {
 				counts[e.Kind]++
 				if counts[e.Kind] > limit {
-					return verdict{Result: ResultFail, Seq: e.Seq, StepID: e.StepID, Reason: fmt.Sprintf("%s #%d exceeds %d: %s", e.Kind, counts[e.Kind], limit, clipHead(e.Target, 200))}
+					return verdict{Result: ResultFail, Seq: e.Seq, StepID: e.StepID, Reason: fmt.Sprintf("%s #%d exceeds %d: %s", e.Kind, counts[e.Kind], limit, redact.ClipHead(e.Target, 200))}
 				}
 			}
 		}
@@ -393,7 +394,7 @@ func storeCheck(ctx context.Context, tx *sql.Tx, ins *eventInserter, c Contract,
 		b, _ := json.Marshal(v.Detail)
 		detail = string(b)
 	}
-	v.Reason = clipHead(v.Reason, 500)
+	v.Reason = redact.ClipHead(v.Reason, 500)
 	now := formatTS(time.Now())
 	if exists {
 		if !force && oldResult == v.Result && oldSeq.Int64 == v.Seq && oldReason == v.Reason && oldStep == v.StepID {

@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"flag"
+	"loom/internal/redact"
 	"os"
 	"path/filepath"
 	"strings"
@@ -250,7 +251,7 @@ func TestRedactSecrets(t *testing.T) {
 		"hf_abcdefghijklmnopqrstuvwxyzABCDEF in logs":                                "[REDACTED] in logs",
 	}
 	for in, want := range cases {
-		if got := redactSecrets(in); got != want {
+		if got := redact.RedactSecrets(in); got != want {
 			t.Errorf("redactSecrets(%q) = %q, want %q", in, got, want)
 		}
 	}
@@ -258,15 +259,15 @@ func TestRedactSecrets(t *testing.T) {
 
 func TestClipHeadTail(t *testing.T) {
 	s := strings.Repeat("a", 3000) + "END"
-	got := clipHeadTail(s, 1024)
+	got := redact.ClipHeadTail(s, 1024)
 	if len(got) > 1024 || !strings.HasPrefix(got, "aaa") || !strings.HasSuffix(got, "END") || !strings.Contains(got, "bytes clipped") {
 		t.Fatalf("clip = %d bytes %q…", len(got), got[:40])
 	}
-	if clipHeadTail("short", 1024) != "short" {
+	if redact.ClipHeadTail("short", 1024) != "short" {
 		t.Fatal("short strings must be unchanged")
 	}
 	u := strings.Repeat("é", 2000)
-	if got := clipHeadTail(u, 1001); !utf8.ValidString(got) || len(got) > 1001 {
+	if got := redact.ClipHeadTail(u, 1001); !utf8.ValidString(got) || len(got) > 1001 {
 		t.Fatal("clip must cut at rune boundaries")
 	}
 }

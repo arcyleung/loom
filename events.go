@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"loom/internal/redact"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -208,14 +209,12 @@ func (l *EventLog) Close() error {
 func clampEventText(e *Event) {
 	if len(e.Text) > maxEventTextLength {
 		cut := maxEventTextLength
-		for cut > 0 && !isRuneStart(e.Text[cut]) {
+		for cut > 0 && !redact.IsRuneStart(e.Text[cut]) {
 			cut--
 		}
 		e.Text, e.Truncated = e.Text[:cut], true
 	}
 }
-
-func isRuneStart(b byte) bool { return b&0xC0 != 0x80 }
 
 // Append records events in one transaction and returns them with Seq and
 // ObservedTS filled in. A zero TS defaults to the observation time.

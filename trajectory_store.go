@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"loom/internal/redact"
 	"strings"
 	"time"
 )
@@ -291,7 +292,7 @@ func applyTrajOps(ctx context.Context, tx *sql.Tx, ins *eventInserter, run *Run,
 			}
 		case EventStep:
 			s := op.Step
-			text := strings.TrimSpace(s.Tool + " " + clipHead(s.Target, 300))
+			text := strings.TrimSpace(s.Tool + " " + redact.ClipHead(s.Target, 300))
 			seq, err := event(EventStep, s.TS, text, "", map[string]any{"turn_id": s.TurnID, "step_id": s.ID, "tool": s.Tool})
 			if err != nil {
 				return n, err
@@ -311,7 +312,7 @@ func applyTrajOps(ctx context.Context, tx *sql.Tx, ins *eventInserter, run *Run,
 			for k, v := range f.Detail {
 				attrs[k] = v
 			}
-			seq, err := event(EventArtifact, f.TS, strings.TrimSpace(f.Kind+" "+clipHead(f.Target, 300)), f.Commit, attrs)
+			seq, err := event(EventArtifact, f.TS, strings.TrimSpace(f.Kind+" "+redact.ClipHead(f.Target, 300)), f.Commit, attrs)
 			if err != nil {
 				return n, err
 			}

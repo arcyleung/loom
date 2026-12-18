@@ -1,4 +1,4 @@
-package loom
+package redact
 
 import (
 	"regexp"
@@ -11,7 +11,7 @@ import (
 // and deliberately over-eager: a false positive costs a few characters of
 // context, a false negative leaks a credential into the head's database.
 
-const redacted = "[REDACTED]"
+const Redacted = "[REDACTED]"
 
 var (
 	privateKeyBlock = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|$)`)
@@ -36,56 +36,56 @@ var (
 	}, "|"))
 )
 
-// redactSecrets replaces secret-looking substrings with [REDACTED].
-func redactSecrets(s string) string {
+// RedactSecrets replaces secret-looking substrings with [REDACTED].
+func RedactSecrets(s string) string {
 	if s == "" {
 		return s
 	}
 	s = privateKeyBlock.ReplaceAllString(s, "[REDACTED PRIVATE KEY]")
-	s = authHeader.ReplaceAllString(s, "${1}"+redacted)
-	s = bearerToken.ReplaceAllString(s, "Bearer "+redacted)
+	s = authHeader.ReplaceAllString(s, "${1}"+Redacted)
+	s = bearerToken.ReplaceAllString(s, "Bearer "+Redacted)
 	s = secretAssign.ReplaceAllStringFunc(s, func(m string) string {
 		sub := secretAssign.FindStringSubmatch(m)
-		if sub[2] == redacted || strings.Trim(sub[2], `"'`) == "" || strings.HasPrefix(sub[2], "$") || strings.HasPrefix(sub[2], `"$`) {
+		if sub[2] == Redacted || strings.Trim(sub[2], `"'`) == "" || strings.HasPrefix(sub[2], "$") || strings.HasPrefix(sub[2], `"$`) {
 			return m // already redacted, empty, or a variable reference
 		}
-		return sub[1] + redacted
+		return sub[1] + Redacted
 	})
-	s = secretFlag.ReplaceAllString(s, "${1}"+redacted)
-	s = urlPassword.ReplaceAllString(s, "${1}"+redacted+"@")
-	s = keyPatterns.ReplaceAllString(s, redacted)
+	s = secretFlag.ReplaceAllString(s, "${1}"+Redacted)
+	s = urlPassword.ReplaceAllString(s, "${1}"+Redacted+"@")
+	s = keyPatterns.ReplaceAllString(s, Redacted)
 	return s
 }
 
-// clipHeadTail limits s to about n bytes, keeping its start and end (where
+// ClipHeadTail limits s to about n bytes, keeping its start and end (where
 // commands and errors carry the most information), cut at rune boundaries.
-func clipHeadTail(s string, n int) string {
+func ClipHeadTail(s string, n int) string {
 	if n <= 0 || len(s) <= n {
 		return s
 	}
 	marker := " … [" + strconv.Itoa(len(s)-n) + " bytes clipped] … "
 	keep := n - len(marker)
 	if keep < 8 {
-		return clipHead(s, n)
+		return ClipHead(s, n)
 	}
 	head := keep * 2 / 3
 	tail := keep - head
-	for head > 0 && !isRuneStart(s[head]) {
+	for head > 0 && !IsRuneStart(s[head]) {
 		head--
 	}
 	start := len(s) - tail
-	for start < len(s) && !isRuneStart(s[start]) {
+	for start < len(s) && !IsRuneStart(s[start]) {
 		start++
 	}
 	return s[:head] + marker + s[start:]
 }
 
-// clipHead keeps the first n bytes of s, cut at a rune boundary.
-func clipHead(s string, n int) string {
+// ClipHead keeps the first n bytes of s, cut at a rune boundary.
+func ClipHead(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
-	for n > 0 && !isRuneStart(s[n]) {
+	for n > 0 && !IsRuneStart(s[n]) {
 		n--
 	}
 	return s[:n]
@@ -93,9 +93,11 @@ func clipHead(s string, n int) string {
 
 // Clip sizes from the spec.
 const (
-	clipPrompt  = 4 << 10
-	clipCommand = 1 << 10
-	clipSummary = 4 << 10
-	clipError   = 1 << 10
-	clipTarget  = 1 << 10
+	ClipPrompt  = 4 << 10
+	ClipCommand = 1 << 10
+	ClipSummary = 4 << 10
+	ClipError   = 1 << 10
+	ClipTarget  = 1 << 10
 )
+
+func IsRuneStart(b byte) bool { return b&0xC0 != 0x80 }

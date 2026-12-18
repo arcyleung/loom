@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"loom/internal/redact"
 	"net"
 	"regexp"
 	"strconv"
@@ -194,7 +195,9 @@ func matchListen(socks []listenSocket, port int, addr string) (listenSocket, boo
 
 var sha256Line = regexp.MustCompile(`^([0-9a-f]{64})\s`)
 
-func clipProbeOutput(s string) string { return clipHeadTail(redactSecrets(s), probeOutputClip) }
+func clipProbeOutput(s string) string {
+	return redact.ClipHeadTail(redact.RedactSecrets(s), probeOutputClip)
+}
 
 // interpretProbe turns a probe's output and exit status into a result.
 func interpretProbe(p ProbeSpec, raw probeRaw, marker string) ProbeResult {
@@ -284,7 +287,7 @@ func interpretProbe(p ProbeSpec, raw probeRaw, marker string) ProbeResult {
 			}
 			return set(ResultFail, "HEAD is "+head)
 		case 128:
-			return set(ResultFail, "not a git repository: "+clipHead(firstLine, 200))
+			return set(ResultFail, "not a git repository: "+redact.ClipHead(firstLine, 200))
 		}
 	case ProbeGitClean:
 		switch raw.RC {
@@ -295,7 +298,7 @@ func interpretProbe(p ProbeSpec, raw probeRaw, marker string) ProbeResult {
 			n := len(strings.Split(strings.TrimSpace(out), "\n"))
 			return set(ResultFail, fmt.Sprintf("%d changed path(s)", n))
 		case 128:
-			return set(ResultFail, "not a git repository: "+clipHead(firstLine, 200))
+			return set(ResultFail, "not a git repository: "+redact.ClipHead(firstLine, 200))
 		}
 	case ProbeHTTPOK:
 		code := strings.TrimSpace(strings.SplitN(out, "\n", 2)[0])
@@ -312,10 +315,10 @@ func interpretProbe(p ProbeSpec, raw probeRaw, marker string) ProbeResult {
 		case 28:
 			return set(ResultFail, "timed out")
 		default:
-			return set(ResultFail, fmt.Sprintf("curl exit %d: %s", raw.RC, clipHead(lastLine(out), 200)))
+			return set(ResultFail, fmt.Sprintf("curl exit %d: %s", raw.RC, redact.ClipHead(lastLine(out), 200)))
 		}
 	}
-	return set(ResultUnknown, fmt.Sprintf("unexpected exit %d: %s", raw.RC, clipHead(firstLine, 200)))
+	return set(ResultUnknown, fmt.Sprintf("unexpected exit %d: %s", raw.RC, redact.ClipHead(firstLine, 200)))
 }
 
 func lastLine(s string) string {
@@ -377,7 +380,7 @@ func runProbeBatch(ctx context.Context, runner CommandRunner, site Site, items [
 		}
 		res := interpretProbe(it.Spec, raws[slot[i]], marker)
 		if err != nil && !raws[slot[i]].Done {
-			res.Reason = "ssh failed: " + clipHead(err.Error(), 300)
+			res.Reason = "ssh failed: " + redact.ClipHead(err.Error(), 300)
 		}
 		res.SiteID, res.Path, res.Command, res.Duration = site.ID, results[i].Path, results[i].Command, took
 		results[i] = res

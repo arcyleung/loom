@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"loom/internal/redact"
 	"regexp"
 	"sort"
 	"strings"
@@ -626,7 +627,7 @@ func replaceInferredTx(ctx context.Context, tx *sql.Tx, ins *eventInserter, turn
 		rows.Close()
 		now := time.Now().UTC()
 		for _, ci := range in {
-			ci.Text = clipHeadTail(strings.Join(strings.Fields(ci.Text), " "), maxContractText)
+			ci.Text = redact.ClipHeadTail(strings.Join(strings.Fields(ci.Text), " "), maxContractText)
 			clause, ctTurn, err := validateContract(ctx, tx, ci)
 			if err != nil && hasClause(ci.Clause) && strings.TrimSpace(ci.Text) != "" {
 				// A bad clause is dropped (and counted); its statement is

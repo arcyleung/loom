@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"loom/internal/redact"
 	"regexp"
 	"sort"
 	"strconv"
@@ -125,9 +126,9 @@ func newTrajParser(runID, agent string, st *parseState, redact bool) *trajParser
 
 func (p *trajParser) clean(s string, n int) string {
 	if p.redact {
-		s = redactSecrets(s)
+		s = redact.RedactSecrets(s)
 	}
-	return clipHeadTail(s, n)
+	return redact.ClipHeadTail(s, n)
 }
 
 // parse handles complete lines; malformed lines (e.g. a torn write) are
@@ -212,11 +213,11 @@ func (p *trajParser) setSummary(text string, ts time.Time) {
 		return
 	}
 	if t := p.st.Turn; t != nil {
-		t.Summary = p.clean(text, clipSummary)
+		t.Summary = p.clean(text, redact.ClipSummary)
 		return
 	}
 	if t := p.st.LastTurn; t != nil {
-		t.Summary = p.clean(text, clipSummary)
+		t.Summary = p.clean(text, redact.ClipSummary)
 		p.ops = append(p.ops, trajOp{Kind: "turn_summary", TS: ts, Turn: *t})
 	}
 }
@@ -239,17 +240,17 @@ func (p *trajParser) addStep(callID, tool, kind, target, input string, commands,
 	if callID != "" {
 		id = p.runID + ":" + callID
 	}
-	ps := &pendingStep{StepID: id, TurnID: t.ID, Kind: kind, Tool: tool, Target: p.clean(target, clipTarget)}
+	ps := &pendingStep{StepID: id, TurnID: t.ID, Kind: kind, Tool: tool, Target: p.clean(target, redact.ClipTarget)}
 	for _, c := range commands {
-		ps.Commands = append(ps.Commands, p.clean(c, 4*clipCommand))
+		ps.Commands = append(ps.Commands, p.clean(c, 4*redact.ClipCommand))
 	}
 	for _, path := range paths {
-		ps.Paths = append(ps.Paths, p.clean(path, clipTarget))
+		ps.Paths = append(ps.Paths, p.clean(path, redact.ClipTarget))
 	}
 	if callID != "" {
 		p.st.Pending[callID] = ps
 	}
-	p.ops = append(p.ops, trajOp{Kind: EventStep, TS: ts, Step: stepRow{ID: id, TurnID: t.ID, TS: ts, Tool: tool, Target: ps.Target, Input: p.clean(input, clipCommand)}})
+	p.ops = append(p.ops, trajOp{Kind: EventStep, TS: ts, Step: stepRow{ID: id, TurnID: t.ID, TS: ts, Tool: tool, Target: ps.Target, Input: p.clean(input, redact.ClipCommand)}})
 	if callID == "" {
 		p.finish(ps, true, nil, nil, "", "", ts)
 	}
@@ -270,11 +271,11 @@ func (p *trajParser) finish(ps *pendingStep, ok bool, exit *int, durMs *int64, e
 	okv := ok
 	row := stepRow{ID: ps.StepID, TurnID: ps.TurnID, TS: ts, OK: &okv, ExitCode: exit, DurationMs: durMs}
 	if !ok {
-		row.Error = p.clean(strings.TrimSpace(errText), clipError)
+		row.Error = p.clean(strings.TrimSpace(errText), redact.ClipError)
 	}
 	p.ops = append(p.ops, trajOp{Kind: "step_result", TS: ts, Step: row})
 	for _, e := range stepEffects(ps, ok, exit, output) {
-		target := clipHeadTail(e.Target, clipTarget)
+		target := redact.ClipHeadTail(e.Target, redact.ClipTarget)
 		p.ops = append(p.ops, trajOp{Kind: EventArtifact, TS: ts, Effect: effectRow{StepID: ps.StepID, TurnID: ps.TurnID, TS: ts, Kind: e.Kind, Target: target, Basename: effectBasename(e.Kind, target), Detail: e.Detail, Commit: e.Commit}})
 	}
 }
@@ -350,7 +351,7 @@ func (p *trajParser) claudeLine(r map[string]any) {
 			p.st.CWD = cwd
 		}
 		t := p.startTurn(native, ts)
-		t.Prompt, t.promptRaw = p.clean(text, clipPrompt), text
+		t.Prompt, t.promptRaw = p.clean(text, redact.ClipPrompt), text
 		t.GitBranch, t.PermissionMode = str(r["gitBranch"]), str(r["permissionMode"])
 		p.emitStart(t)
 		return
@@ -585,7 +586,7 @@ func (p *trajParser) codexPrompt(text string, ts time.Time) {
 	} else if t.Prompt != "" || t.Emitted {
 		return
 	}
-	t.Prompt, t.promptRaw = p.clean(text, clipPrompt), text
+	t.Prompt, t.promptRaw = p.clean(text, redact.ClipPrompt), text
 	p.emitStart(t)
 }
 
@@ -814,7 +815,7 @@ func summarizeInput(in map[string]any) string {
 	for k, v := range in {
 		switch x := v.(type) {
 		case string:
-			o[k] = clipHead(x, 200)
+			o[k] = redact.ClipHead(x, 200)
 		case float64, bool, nil:
 			o[k] = x
 		default:

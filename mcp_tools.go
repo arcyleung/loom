@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"loom/internal/redact"
 	"sort"
 	"strings"
 	"time"
@@ -217,10 +218,10 @@ func matchField(text, term string) (string, bool) {
 	lower := strings.ToLower(text)
 	if i := strings.Index(lower, term); i >= 0 {
 		start, end := max(0, i-60), min(len(text), i+len(term)+60)
-		for start > 0 && !isRuneStart(text[start]) {
+		for start > 0 && !redact.IsRuneStart(text[start]) {
 			start--
 		}
-		for end < len(text) && !isRuneStart(text[end]) {
+		for end < len(text) && !redact.IsRuneStart(text[end]) {
 			end++
 		}
 		return strings.Join(strings.Fields(text[start:end]), " "), true

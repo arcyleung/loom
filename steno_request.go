@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"loom/internal/redact"
 	"strings"
 	"time"
 )
@@ -167,7 +168,7 @@ func (l *EventLog) stenoContext(ctx context.Context, agentID, siteID string, fir
 		WHERE r.agent_id = ? AND t.transcribed_at IS NOT NULL AND coalesce(t.seq_start, 0) < (SELECT coalesce(seq_start, 0) FROM turns WHERE turn_id = ?)
 		ORDER BY t.seq_start DESC LIMIT 1`, agentID, first.TurnID).Scan(&prev.TurnID, &prev.Prompt)
 	if err == nil {
-		prev.Prompt = clipHeadTail(redactSecrets(prev.Prompt), 300)
+		prev.Prompt = redact.ClipHeadTail(redact.RedactSecrets(prev.Prompt), 300)
 		prows, err := l.r.QueryContext(ctx, `SELECT text, clause FROM contracts WHERE scope = ? AND scope_ref = ? AND kind IN (?, ?) AND status <> ? ORDER BY created LIMIT 10`, ScopeTurn, prev.TurnID, KindPost, KindOutput, StatusRejected)
 		if err != nil {
 			return c, err
@@ -203,22 +204,22 @@ type stenoWindow struct {
 func estimateTokens(n int) int64 { return int64(float64(n)/stenoBytesPerToken + 0.999) }
 
 func payloadTurn(t stenoTurn, maxSteps int) stenoPayloadTurn {
-	pt := stenoPayloadTurn{TurnID: t.TurnID, Started: formatTS(t.Started), Prompt: redactSecrets(t.Prompt), Steps: []stenoPayloadStep{},
+	pt := stenoPayloadTurn{TurnID: t.TurnID, Started: formatTS(t.Started), Prompt: redact.RedactSecrets(t.Prompt), Steps: []stenoPayloadStep{},
 		Observed: map[string]string{"cwd": t.CWD, "git_branch": t.Branch, "permission_mode": t.PermissionMode}}
 	if t.PromptSource != "" && t.PromptSource != "terminal" {
 		pt.PromptSource = t.PromptSource
 	}
 	if t.RunTitle != "" {
-		pt.NativeHints = map[string]string{"session_title": redactSecrets(t.RunTitle)}
+		pt.NativeHints = map[string]string{"session_title": redact.RedactSecrets(t.RunTitle)}
 	}
 	for i, s := range t.Steps {
 		if maxSteps >= 0 && i >= maxSteps {
 			pt.StepsOmitted = len(t.Steps) - i
 			break
 		}
-		ps := stenoPayloadStep{StepID: s.StepID, Tool: s.Tool, Target: redactSecrets(s.Target)}
+		ps := stenoPayloadStep{StepID: s.StepID, Tool: s.Tool, Target: redact.RedactSecrets(s.Target)}
 		if in := strings.TrimSpace(s.Input); in != "" && in != strings.TrimSpace(s.Target) {
-			ps.Input = redactSecrets(in)
+			ps.Input = redact.RedactSecrets(in)
 		}
 		pt.Steps = append(pt.Steps, ps)
 	}
@@ -259,7 +260,7 @@ func (s *Stenographer) window(c stenoContextData, turns []stenoTurn, maxInputTok
 				size = len(marshalCompact(pt)) + 1
 			}
 			if used+size > limit {
-				pt.Prompt = clipHeadTail(pt.Prompt, max(200, limit-used-size+len(pt.Prompt)-200))
+				pt.Prompt = redact.ClipHeadTail(pt.Prompt, max(200, limit-used-size+len(pt.Prompt)-200))
 				size = len(marshalCompact(pt)) + 1
 			}
 		}
@@ -366,7 +367,7 @@ func parseStenoOutput(content []byte) (*stenoOutput, error) {
 	}
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(content, &raw); err != nil {
-		return nil, fmt.Errorf("reply is not a JSON object: %s", clipHeadTail(string(content), 200))
+		return nil, fmt.Errorf("reply is not a JSON object: %s", redact.ClipHeadTail(string(content), 200))
 	}
 	dec := json.NewDecoder(bytes.NewReader(content))
 	dec.DisallowUnknownFields()
@@ -472,7 +473,7 @@ func turnTitle(prompt, sessionTitle string) string {
 	if line == "" {
 		line = strings.TrimSpace(sessionTitle)
 	}
-	return clipHead(line, 120)
+	return redact.ClipHead(line, 120)
 }
 
 const stenoSystemPrompt = `You are Loom's stenographer. Loom observes AI coding agents out of band. For each turn below, and for each of its steps, you write a classical design-by-contract record from the agent's INPUTS only: what the user asked, the observed preconditions, native hints, and the tool calls the agent made (tool name, target and clipped input). You never see tool results, exit codes, outputs or the agent's final message, and you must not guess them. Write what SHOULD be true if the turn and each step did what they were meant to do; a deterministic checker later evaluates the clauses against the recorded effects. You never decide pass or fail.

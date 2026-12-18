@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"loom/internal/redact"
 	"net/http"
 	"os"
 	"os/exec"
@@ -114,11 +115,11 @@ func (b *codexBackend) complete(ctx context.Context, req stenoRequest) (stenoRep
 	out, runErr := cmd.CombinedOutput()
 	reply.TokensUsed = parseCodexTokens(out)
 	if runErr != nil {
-		return reply, fmt.Errorf("codex exec: %v: %s", runErr, clipHeadTail(redactCredentials(strings.TrimSpace(string(out)), b.key, b.host), 600))
+		return reply, fmt.Errorf("codex exec: %v: %s", runErr, redact.ClipHeadTail(redactCredentials(strings.TrimSpace(string(out)), b.key, b.host), 600))
 	}
 	content, err := os.ReadFile(outPath)
 	if err != nil {
-		return reply, fmt.Errorf("codex exec wrote no output: %s", clipHeadTail(redactCredentials(strings.TrimSpace(string(out)), b.key, b.host), 600))
+		return reply, fmt.Errorf("codex exec wrote no output: %s", redact.ClipHeadTail(redactCredentials(strings.TrimSpace(string(out)), b.key, b.host), 600))
 	}
 	reply.Content = content
 	return reply, nil
@@ -229,14 +230,14 @@ func (b *chatBackend) complete(ctx context.Context, req stenoRequest) (stenoRepl
 	_ = json.Unmarshal(data, &cr)
 	reply.TokensIn, reply.TokensOut, reply.TokensUsed = cr.Usage.PromptTokens, cr.Usage.CompletionTokens, cr.Usage.TotalTokens
 	if resp.StatusCode != http.StatusOK {
-		return reply, fmt.Errorf("chat completions: HTTP %d: %s", resp.StatusCode, clipHeadTail(redactCredentials(strings.TrimSpace(string(data)), b.key, b.host), 600))
+		return reply, fmt.Errorf("chat completions: HTTP %d: %s", resp.StatusCode, redact.ClipHeadTail(redactCredentials(strings.TrimSpace(string(data)), b.key, b.host), 600))
 	}
 	if len(cr.Choices) == 0 {
 		return reply, fmt.Errorf("chat completions: no choices in reply")
 	}
 	msg := cr.Choices[0].Message
 	if msg.Refusal != "" {
-		return reply, fmt.Errorf("chat completions: model refused: %s", clipHeadTail(msg.Refusal, 300))
+		return reply, fmt.Errorf("chat completions: model refused: %s", redact.ClipHeadTail(msg.Refusal, 300))
 	}
 	switch c := msg.Content.(type) {
 	case string:

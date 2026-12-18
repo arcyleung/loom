@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"loom/internal/redact"
 	"os"
 	"strconv"
 	"strings"
@@ -414,7 +415,7 @@ func (i *Ingestor) applyChunk(ctx context.Context, site Site, c fileChunk, run *
 		run.AgentID, run.PaneKey, run.SessionID = sm.agentID, sm.paneKey, sm.res.SessionID
 		if run.Title == "" && sm.res.Title != "" {
 			// Codex's own thread title, a free native hint.
-			run.Title = clipHeadTail(i.redactText(sm.res.Title), 300)
+			run.Title = redact.ClipHeadTail(i.redactText(sm.res.Title), 300)
 		}
 	}
 	lines, offset, skip := tailAdvance(c, run.SkipPartial, i.maxBytes)
@@ -564,7 +565,7 @@ func (i *Ingestor) parseRun(ctx context.Context, tx *sql.Tx, ins *eventInserter,
 
 func (i *Ingestor) redactText(s string) string {
 	if i.redact {
-		return redactSecrets(s)
+		return redact.RedactSecrets(s)
 	}
 	return s
 }

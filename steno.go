@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"loom/internal/redact"
 	"net/http"
 	"os/exec"
 	"slices"
@@ -471,20 +472,20 @@ func (s *Stenographer) redact(text string) string {
 		if strings.Contains(sec, "://") {
 			text = strings.ReplaceAll(text, sec, "<stenographer host>")
 		} else {
-			text = strings.ReplaceAll(text, sec, redacted)
+			text = strings.ReplaceAll(text, sec, redact.Redacted)
 		}
 	}
-	return redactSecrets(text)
+	return redact.RedactSecrets(text)
 }
 
 func redactCredentials(text, key, host string) string {
 	if key != "" {
-		text = strings.ReplaceAll(text, key, redacted)
+		text = strings.ReplaceAll(text, key, redact.Redacted)
 	}
 	if h := strings.TrimRight(host, "/"); h != "" {
 		text = strings.ReplaceAll(text, h, "<stenographer host>")
 	}
-	return redactSecrets(text)
+	return redact.RedactSecrets(text)
 }
 
 // lastRunOf is when the agent was last transcribed by the scheduler: the
@@ -750,7 +751,7 @@ func (s *Stenographer) runJob(ctx context.Context, rt *stenoRuntime, b StenoBack
 func (s *Stenographer) finishJob(job StenoJob, status string, jobErr error) {
 	msg := job.Error
 	if jobErr != nil {
-		msg = clipHeadTail(s.redact(jobErr.Error()), 1000)
+		msg = redact.ClipHeadTail(s.redact(jobErr.Error()), 1000)
 		s.recordError(job.AgentID, job.JobID, jobErr)
 	}
 	// Use a fresh context: the job's tokens must be recorded for the budget

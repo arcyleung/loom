@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"loom/internal/redact"
 	"path"
 	"strings"
 	"time"
@@ -80,7 +81,7 @@ func scanTurnSummary(r rowScanner, promptClip int) (TurnSummary, error) {
 	}
 	t.Title = turnTitle(t.Prompt, t.SessionTitle)
 	if promptClip > 0 {
-		t.Prompt = clipHeadTail(t.Prompt, promptClip)
+		t.Prompt = redact.ClipHeadTail(t.Prompt, promptClip)
 	}
 	t.Started, _ = time.Parse(tsLayout, started)
 	if ended != "" {
@@ -405,7 +406,7 @@ func (l *EventLog) attachEvidence(ctx context.Context, items []ContractItem) err
 			return err
 		}
 		e.TS, _ = time.Parse(tsLayout, ts)
-		e.Text = clipHeadTail(e.Text, 300)
+		e.Text = redact.ClipHeadTail(e.Text, 300)
 		ev[e.Seq] = &e
 	}
 	for i := range items {
