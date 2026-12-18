@@ -69,7 +69,7 @@ snapshot() {
 			-name '.env.example' -o \
 			-name 'hosts.yaml' -o \
 			-name '*.sh' -o \
-			-path './static/*' \
+			-path './internal/server/static/*' \
 		\) -print0 | sort -z | xargs -0 sha256sum
 }
 

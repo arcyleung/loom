@@ -85,7 +85,7 @@ same token, can always edit.
 
 ## Part 1: working directory and title
 
-**Discovery (`discovery.go`).** For each socket, run a second `list-panes`
+**Discovery (`internal/fleet/discovery.go`).** For each socket, run a second `list-panes`
 that prints one record per pane, with free-text fields last:
 
 ```
@@ -97,7 +97,7 @@ free-text tag. A path containing `|` is kept because it is the last field. If a
 title contains `|`, that pane's path is dropped and nothing else is affected.
 `Pane` gains `CWD` and `Title`.
 
-**Graph (`notes.go`).** Session node topic:
+**Graph (`internal/notes/notes.go`).** Session node topic:
 
 ```
 0 · claude
@@ -113,7 +113,7 @@ The topic has one line per distinct agent pane, with the full absolute path.
 
 ## Part 2: Notes graph hosted on the head
 
-- **`NotesStore` (`notes_store.go`).** Stores `$LOOM_DATA_DIR/notes.json` as
+- **`NotesStore` (`internal/notes/notes_store.go`).** Stores `$LOOM_DATA_DIR/notes.json` as
   `{version, updated_at, data}`. Writes are atomic (temp file + rename) and go
   through one mutex. The live merge runs on every discovery scan, so the graph
   stays current even when no browser is open. The version is bumped only when
@@ -183,8 +183,8 @@ Each line looks like:
 protocol `2025-06-18`, JSON responses only, no server-initiated stream. Auth is
 `Authorization: Bearer $LOOM_TOKEN`; requests without it get 401. Methods:
 `initialize`, `notifications/initialized`, `ping`, `tools/list`,
-`tools/call`. Anything else gets `-32601`. Code goes in `mcp.go`
-(protocol) and `mcp_tools.go`.
+`tools/call`. Anything else gets `-32601`. Code goes in `internal/server/mcp.go`
+(protocol) and `internal/server/mcp_tools.go`.
 
 **Addressing.** `agent_id` is the session node id (`agent-<hash>`), the same
 ID used in the graph and the log. `pane_id` is optional and defaults to the
