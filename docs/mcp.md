@@ -61,7 +61,13 @@ Read (always available):
 | `get_notes_graph` | The Notes graph as an outline or as JSON |
 | `search_notes` | Search the graph and the event log |
 | `query_events` | Event log filtered by agent, site, kind, repo, text, seq or time, in head order |
-| `query_events_sql` | One read-only SQLite `SELECT` over the event log |
+| `query_events_sql` | One read-only SQLite `SELECT` over the event log, including the trajectory tables (`runs`, `turns`, `steps`, `effects`, `contracts`, `checks`, `steno_jobs`) |
+| `agent_timeline` | Turns of one agent (or all), newest first: title, outcome, start/end, seq range, step/effect/artifact counts, check summary, whether the stenographer has transcribed it. Filters: `agent_id`, `site_id`, `outcome`, `since`/`until`, `after_seq`/`before_seq`, `untranscribed`, `limit`, `order`. |
+| `get_turn` | One turn in full: prompt, observed preconditions, outcome and the agent's final message, each step with its effects, and the design-by-contract record of the turn and of each step with check results and evidence. `prev_turn_id`/`next_turn_id` navigate the run. |
+| `list_artifacts` | Effects (file writes/edits, commands, commits, pushes, fetches) newest first, with the agent, turn and step that produced them. `path` takes a path or glob, so *"who last touched serve.sh"* is `path=serve.sh, limit=1`. |
+| `list_violations` | Failed checks, newest first, with the contract, reason and `evidence_seq` |
+| `steno_status` | Stenographer state, tokens used today vs the daily budget, last batch, backlog per agent, recent jobs and errors |
+| `run_probe` | Run one allowlisted read-only probe now (file exists/sha256, port listening, process running, git HEAD/clean, loopback HTTP), or re-run a probe contract by `contract_id`. Read-only, so it is available with `MCP_READONLY=true`. |
 
 Write (only with `MCP_READONLY=false`):
 
@@ -71,9 +77,21 @@ Write (only with `MCP_READONLY=false`):
 | `set_agent_tag` | Set an agent's tag and color |
 | `send_to_agent` | Paste a prompt into an agent and submit it. Refused while the agent is working unless `force`. |
 | `ask_agent` | Send a prompt, wait for the agent's turn to finish (default 60s, max 600s), and return the new output. On timeout it returns `still_working`. |
+| `set_contract` | Add a human contract item: `scope` (`turn`, `step`, `agent`, `site`, `global`), `scope_ref`, `kind` (`input`, `output`, `pre`, `post`, `invariant`, `error`), `text` and/or `clause`. Human items are never overwritten by the stenographer. |
+| `review_contract` | `accept`, `reject` or `edit` a contract (typically one the stenographer inferred). `edit` replaces `text`, `clause` (`null` makes it descriptive) and/or `note`. Inferred invariants are only enforced once accepted. |
+| `transcribe_now` | Run a stenographer pass for one agent now (`agent_id`, optional `max_turns`) instead of waiting for the hourly schedule. Still bound by the daily token budget; waits for the result. |
 
 `agent_id` is the agent's node id in the Notes graph (`agent-<hex>`), so
 notes, events and tools all refer to the same agent.
+
+The trajectory tools (turns, steps, effects, contracts, checks, probes and the
+stenographer) are described in [trajectories.md](trajectories.md), including
+the contract model and the clause vocabulary that `set_contract` and
+`review_contract` accept. Example questions: *"what did the agent on site-b do
+in its last three turns, and did anything fail?"* (`agent_timeline`, then
+`get_turn`), *"which agent last edited serve.sh?"* (`list_artifacts`), *"make
+sure nobody force-pushes"* (`set_contract` with scope `global`, kind
+`invariant`, clause `{"no_command": "git push --force"}`).
 
 ## Event log
 
@@ -110,7 +128,14 @@ ORDER BY seq LIMIT 50
 ```
 
 The Notes tab shows the same log: select an agent or site node to open its
-summary and history. Ctrl+F also matches log text.
+summary and history. Ctrl+F also matches log text. Agent nodes also have a
+Thread tab, and the Timeline tab shows every agent's turns over time (see
+[trajectories.md](trajectories.md#web-ui)).
+
+Transcript ingest, the checker, probes and the stenographer add more event
+kinds: `turn_start`, `turn_end`, `step`, `artifact` (source `transcript`),
+`violation` and `contract` (source `checker`), `probe`, `transcribed` and
+`raw_discarded` (source `stenographer`), `raw_dropped` and `transcript_mapping`.
 
 HTTP: `GET /api/v1/events?agent_id=&site_id=&kind=&repo=&q=&after=&before=&since=&until=&limit=&order=`,
 `GET /api/v1/events/stats?agent_id=|site_id=`, `GET /api/v1/notes/search?q=`.

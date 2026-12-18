@@ -24,6 +24,29 @@ services:
       # mounted Codex home and the API key from the environment.
       OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
       SSL_CERT_FILE: /etc/ssl/certs/ca-certificates.crt
+      # Trajectories (docs/trajectories.md). Empty values use the defaults in
+      # parentheses. Transcript ingest tails each agent's session file over SSH
+      # (read-only) into /data/events.db; the raw spool lives in /data/raw.
+      LOOM_INGEST: "${LOOM_INGEST:-true}"
+      LOOM_INGEST_MAX_BYTES: "${LOOM_INGEST_MAX_BYTES:-}" # bytes per transcript per scan (2097152)
+      LOOM_REDACT: "${LOOM_REDACT:-true}"
+      LOOM_RAW_MAX_MB: "${LOOM_RAW_MAX_MB:-}" # raw spool cap per run in MB (256; 0 disables)
+      # Read-only probes for contract clauses, over a separate SSH exec.
+      LOOM_PROBES: "${LOOM_PROBES:-true}"
+      LOOM_PROBE_EVERY: "${LOOM_PROBE_EVERY:-}" # invariant probe interval per agent (5m)
+      LOOM_PROBE_CONCURRENCY: "${LOOM_PROBE_CONCURRENCY:-}" # probe commands per site (2)
+      # Stenographer: infers design-by-contract records for finished turns.
+      # Disabled unless LOOM_STENOGRAPHER_HOST is set.
+      LOOM_STENOGRAPHER_HOST: "${LOOM_STENOGRAPHER_HOST:-}" # OpenAI-compatible base URL, e.g. https://llm.example.invalid/v1
+      LOOM_STENOGRAPHER_KEY: "${LOOM_STENOGRAPHER_KEY:-}"
+      LOOM_STENOGRAPHER_BACKEND: "${LOOM_STENOGRAPHER_BACKEND:-}" # codex | chat (codex)
+      LOOM_STENOGRAPHER_MODEL: "${LOOM_STENOGRAPHER_MODEL:-}" # (gpt-6-sol)
+      LOOM_STENOGRAPHER_WEBSOCKET: "${LOOM_STENOGRAPHER_WEBSOCKET:-}" # codex backend over the Responses WebSocket (true)
+      LOOM_STENOGRAPHER_EVERY: "${LOOM_STENOGRAPHER_EVERY:-}" # per-agent cadence (1h)
+      LOOM_STENOGRAPHER_EVERY_STEPS: "${LOOM_STENOGRAPHER_EVERY_STEPS:-}" # extra trigger at N untranscribed steps (0 = off)
+      LOOM_STENOGRAPHER_MAX_INPUT_TOKENS: "${LOOM_STENOGRAPHER_MAX_INPUT_TOKENS:-}" # per request (24000)
+      LOOM_STENOGRAPHER_CONCURRENCY: "${LOOM_STENOGRAPHER_CONCURRENCY:-}" # requests in flight (2)
+      LOOM_STENOGRAPHER_DAILY_TOKENS: "${LOOM_STENOGRAPHER_DAILY_TOKENS:-}" # hard daily budget (2000000)
     volumes:
       - "./hosts.yaml:/app/hosts.yaml:ro"
       - "loom-data:/data"

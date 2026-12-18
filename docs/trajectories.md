@@ -1,0 +1,386 @@
+# Agent trajectories, contracts and the stenographer
+
+Loom records what each agent did as a thread of execution: what it was asked,
+which steps it took, which artifacts it produced and when, and whether each
+step did what it was supposed to without breaking anything. You can browse
+this in the web UI (Thread and Timeline tabs) and query it over MCP and HTTP.
+
+Loom stays an **out-of-band observer**. It reads the agents' transcripts over
+SSH and runs read-only probes. It never asks an agent to plan, report or
+summarize, so agents spend none of their time or tokens on it.
+
+The design and its review history are in
+[stenographer-spec.md](stenographer-spec.md).
+
+## How it works
+
+```
+ sites (SSH, read-only)            Loom head (events.db)                 you
+ ──────────────────────            ─────────────────────                 ───
+ transcript tail ──► ingest ──► runs / turns / steps / effects ──► Thread, Timeline
+                         │                │                          MCP, HTTP
+                         │           checker ◄── contracts ◄── humans (accept/edit/add)
+                         │                │          ▲
+ read-only probes ◄──────┼──── probes ────┘          │
+                         │                            │
+                         └─ raw spool ─►  stenographer (LLM, blind to outcomes)
+```
+
+1. **Ingest** tails each agent's transcript and parses it into turns, steps
+   and effects. This is deterministic and makes no LLM calls.
+2. **Checker** evaluates contract clauses against the recorded effects and
+   writes a check (`pass`, `fail`, `unknown`) with its evidence. A new
+   `fail` is logged as a `violation` event.
+3. **Probes** answer clauses about live state (a file, a port, a process, a
+   git repo, a loopback URL) by running fixed read-only commands on the site.
+4. **The stenographer** runs every hour by default. It sends each finished,
+   untranscribed turn to an LLM **without its results** and stores the
+   design-by-contract record the model infers. These records start as
+   `inferred` and wait for you to accept, reject or edit them.
+
+All of this lives in the head's `events.db` (SQLite) next to the event log.
+
+## Ingest
+
+On each discovery scan, Loom maps every agent pane to its transcript:
+
+- **Claude Code** is mapped exactly through `~/.claude/sessions/<pid>.json`.
+- **Codex** is mapped through its state database and writer locks. It is
+  `ambiguous` only when two active threads share a cwd.
+
+Ambiguous or unmapped panes are not guessed. They are logged as
+`transcript_mapping` events and get no run. The mapping and the tail run as
+one `python3 -I` script per site per scan, so **sites need `python3`**. It
+only reads files and opens the Codex state database read-only.
+
+The tail is incremental. At most `LOOM_INGEST_MAX_BYTES` (2 MiB) is read per
+transcript per scan, and truncation or rotation starts a new run.
+
+| Record | What it is |
+|---|---|
+| run | one transcript file of one agent pane (`run-<hex>`) |
+| turn | one user prompt and the agent's work on it (`<run>:t<n>`): prompt, outcome (`done`, `aborted`, `interrupted`, `running`), start/end, cwd, git branch, permission mode, the agent's final message |
+| step | one tool call: tool, target (command, path or URL), clipped input, ok, exit code, duration, error |
+| effect | what a step changed: `file_write`, `file_edit`, `exec` (with exit code), `git_commit` (sha), `git_push`, `fetch`. File, fetch and git effects are recorded only when the step succeeded. |
+
+A turn's title is the first line of its prompt, or else the session's native
+title. Transcript text is redacted and clipped before it is stored (see
+[Privacy](#privacy)).
+
+## Contracts
+
+Each turn and each step can carry a classical **design-by-contract** record
+with six kinds of items:
+
+| Kind | Field | Meaning |
+|---|---|---|
+| `input` | inputs | what it consumes: files read, arguments, environment, services |
+| `output` | outputs | what it should produce: artifacts, files, commits, exit status |
+| `pre` | preconditions | what must hold before it starts (for example the branch) |
+| `post` | postconditions | what must hold after it finishes |
+| `invariant` | invariants | what must hold throughout (writes stay under the cwd, no force-push) |
+| `error` | errors | anticipated error conditions and how they should surface |
+
+An item has a one-line `text` and an optional `clause`. An item with a clause
+is checked. An item without one is descriptive: it is stored and shown, but
+never checked, and its result is `n/a`.
+
+### Scopes
+
+| Scope | `scope_ref` | Kinds |
+|---|---|---|
+| `turn` | turn id | all six |
+| `step` | step id | all six (plus the legacy `expects`) |
+| `agent` | agent id | `invariant`, `post` |
+| `site` | site id | `invariant`, `post` |
+| `global` | empty | `invariant`, `post` |
+
+Agent, site and global contracts are **standing** contracts. A standing
+`invariant` is checked on every new step of every matching agent as it is
+ingested. A standing `post` is checked on every matching turn. Standing
+contracts only judge turns that end after the contract was created, never
+history.
+
+### Clause vocabulary
+
+A clause is a JSON object with exactly one key. Unknown keys, extra keys, bad
+globs or regexes and invalid probe arguments are rejected when the clause is
+written.
+
+| Clause | Checked against |
+|---|---|
+| `{"file_written": "<path or glob>"}` | a `file_write`/`file_edit` effect matches |
+| `{"file_unchanged": "<path or glob>"}` | no `file_write`/`file_edit` effect matches |
+| `{"writes_within": "<dir>"}` | every file write/edit is below the directory (`$cwd` allowed) |
+| `{"command_ran": "<substring>"}` | a command containing the substring ran |
+| `{"command_succeeds": "<substring>"}` | the last matching command exited 0 |
+| `{"no_command": "<substring or /regex/>"}` | no matching command ran (RE2 regex between slashes) |
+| `{"min_effects": {"git_commit": 1}}` | at least N effects of each kind |
+| `{"max_effects": {"git_push": 0}}` | at most N effects of each kind |
+| `{"branch_is": "main"}` | the git branch recorded when the turn started |
+| `{"probe": {...}}` | a live read-only probe (see [Probes](#probes)) |
+
+Which clauses each kind may use:
+
+| Kind | Clauses |
+|---|---|
+| `input`, `pre` | `branch_is` only |
+| `output`, `post` | anything except `branch_is` |
+| `error` | anything except `branch_is` and `probe` (judged like a postcondition at the end of the turn or step) |
+| `invariant` | `file_unchanged`, `writes_within`, `no_command`, `max_effects`; `probe` only at agent, site or global scope |
+
+How paths match:
+
+- A glob without `/` matches the file name.
+- Relative paths and `$cwd` resolve against the turn's cwd.
+- `**` crosses directories, and a trailing `/` means anything below.
+
+Command substrings are matched with whitespace collapsed. Shell redirects are
+not tracked as file writes.
+
+### Results
+
+| Result | Meaning |
+|---|---|
+| `pass` | the clause holds; `evidence_seq` points at the event that shows it |
+| `fail` | the clause is violated; a `violation` event is logged |
+| `unknown` | not decided yet: the turn is still running, or a probe could not run |
+| `n/a` | descriptive item (no clause), or rejected |
+| `pending_review` | an inferred invariant; it is enforced only after you accept it |
+
+While a turn runs, "must happen" clauses stay `unknown` until they are
+satisfied. "Must not happen" clauses are `unknown` for postconditions and
+`pass` (so far) for invariants.
+
+### Authority
+
+Contracts carry an `author` and a `status`:
+
+- **Human contracts** (`human:<who>`; `human:web` from the UI,
+  `human:mcp:<client>` over MCP) are `accepted` when created.
+- **Stenographer contracts** (`stenographer:<model>:steno-v1`) start as
+  `inferred`. Reviewing one sets its status to `accepted`, `rejected` or
+  `edited`.
+
+A later stenographer pass only replaces items that are still `inferred`. It
+never re-suggests an item you rejected, and it never touches human, accepted
+or edited items. Rejecting an item deletes its checks and stops checking it.
+
+## Checker
+
+The checker runs after each parse and after each stenographer commit. It also
+runs when a contract is created or reviewed, against that contract's turn or
+the matching agents' running turns. It writes one check per (contract, agent,
+turn), and rewrites a check only when its result, evidence or reason changes.
+Invariants are checked inside the ingest transaction, so violations appear
+within one scan, without waiting for the stenographer.
+
+## Probes
+
+Probes are fixed, parameterized, read-only commands. The head runs them over a
+**separate SSH exec**, never inside the agent's tmux pane. Neither the
+stenographer nor a human can supply raw shell. Paths are resolved, then
+shell-quoted.
+
+| Probe | Command |
+|---|---|
+| `{"file_exists": "<path>"}` | `test -e` |
+| `{"file_sha256": ["<path>", "<sha256>"]}` | `sha256sum` (files up to 256 MiB; a path alone reports the hash) |
+| `{"port_listening": {"port": 8010, "addr": "127.0.0.1"}}` | `ss -ltnH`, parsed on the head |
+| `{"process_running": "<pgrep -f regex>"}` | `pgrep -af` |
+| `{"git_head": ["<repo>", "<sha>"]}` | `git rev-parse HEAD` (prefix match; a repo alone reports the sha) |
+| `{"git_clean": "<repo>"}` | `git status --porcelain` with optional locks off |
+| `{"http_ok": "http://127.0.0.1:<port>/path"}` | `curl` to loopback only, with no proxy, no redirects and a 5 s timeout |
+
+When probes run:
+
+- **Postcondition probes** run once the turn has ended. While a result is
+  `unknown`, they are retried at most once a minute, up to 5 times.
+- **Invariant probes** (agent, site or global) run every `LOOM_PROBE_EVERY`
+  per live agent, against the agent's live cwd.
+- **On demand:** `run_probe` over MCP or `POST /api/v1/probes`.
+
+All due probes of one site go into one SSH command, and at most
+`LOOM_PROBE_CONCURRENCY` probe commands run per site at a time. A missing tool
+(exit 126/127) or an SSH error gives `unknown`. Probe output is clipped to
+1 KB and redacted.
+
+## Stenographer
+
+The stenographer infers contracts for finished turns. To avoid **hindsight
+contracts** (postconditions that just describe what happened, so every check
+passes), each request is **blind to outcomes**:
+
+- **Sent:** the turn's prompt, the observed preconditions (cwd, branch,
+  permission mode), the session title, and for each step the tool name plus
+  its clipped input (command, file path or URL). Each request also includes
+  the previous turn's postconditions and outputs for continuity, and your
+  active standing contracts.
+- **Withheld:** tool results, exit codes, outputs, durations, errors and the
+  agent's final message.
+
+The model returns, for each turn and each of its steps, the six-field contract
+described above. Clauses outside the vocabulary are dropped (counted as
+`rejected_clauses` on the job), and the item's text is kept as a descriptive
+item. Requests are built from the parsed rows in SQLite, not from the raw
+transcript.
+
+**Cadence.** Each agent with finished, untranscribed turns is transcribed once
+per `LOOM_STENOGRAPHER_EVERY` (1 hour). You can add a step trigger with
+`LOOM_STENOGRAPHER_EVERY_STEPS`, or press **transcribe now** in the Thread tab
+(`transcribe_now` over MCP). Nothing is sent when no agent has new turns.
+Consecutive turns are packed into requests of up to
+`LOOM_STENOGRAPHER_MAX_INPUT_TOKENS` (estimated as bytes ÷ 3.5). Each agent
+gets at most 6 requests per pass, and at most `LOOM_STENOGRAPHER_CONCURRENCY`
+requests are in flight across the head.
+
+**Budget.** Usage is the backend's reported token count, summed since UTC
+midnight, and survives restarts. A request is not sent if it would exceed
+`LOOM_STENOGRAPHER_DAILY_TOKENS`. The state then shows `budget_exhausted`
+until the next UTC day.
+
+Each job is recorded in `steno_jobs`: backend, model, tokens, latency,
+inserted, skipped and rejected items, and any error. Every record the
+stenographer writes carries `transcribed_at`, `steno_job_id`, `backend` and
+`model`.
+
+### Backends and token cost
+
+| Backend | How | Cost |
+|---|---|---|
+| `codex` (default) | runs the pinned `codex exec` from the image against `LOOM_STENOGRAPHER_HOST`, through a custom provider over the Responses WebSocket (HTTP with `LOOM_STENOGRAPHER_WEBSOCKET=false`), in a private temp `CODEX_HOME` and working directory | about **10k tokens of agent overhead per call**, on top of the payload. One window of 2 turns with 4 steps used 15,580 tokens. |
+| `chat` | `POST {HOST}/chat/completions` with a strict JSON schema | payload only. Re-transcribing one short turn used 2,409 tokens. |
+
+Use `chat` when the endpoint supports strict structured output. Hourly
+per-agent batching spreads codex's per-call overhead. The codex child process
+gets an allowlisted environment (PATH, locale, CA and proxy variables) plus
+the key, so `LOOM_TOKEN` and other secrets are not inherited. The key is never
+put on the command line.
+
+## Configuration
+
+All variables are optional. Put them in `.env` next to `docker-compose.yml`;
+Compose passes them through (see [compose.md](compose.md)).
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `LOOM_INGEST` | `true` | Tail agent transcripts (`--ingest`) |
+| `LOOM_INGEST_MAX_BYTES` | `2097152` | Bytes read per transcript per scan |
+| `LOOM_REDACT` | `true` | Redact secrets from transcript text before it is stored |
+| `LOOM_RAW_MAX_MB` | `256` | Raw spool kept per run; the oldest parsed bytes are dropped beyond it (`raw_dropped`). `0` disables the cap. |
+| `LOOM_PROBES` | `true` | Run read-only probes |
+| `LOOM_PROBE_EVERY` | `5m` | Invariant probe interval per agent |
+| `LOOM_PROBE_CONCURRENCY` | `2` | Probe commands in flight per site |
+| `LOOM_STENOGRAPHER_HOST` | unset (disabled) | OpenAI-compatible base URL, e.g. `https://llm.example.invalid/v1` |
+| `LOOM_STENOGRAPHER_KEY` | | API key, sent as `Authorization: Bearer …` |
+| `LOOM_STENOGRAPHER_BACKEND` | `codex` | `codex` or `chat` |
+| `LOOM_STENOGRAPHER_MODEL` | `gpt-6-sol` | Model name |
+| `LOOM_STENOGRAPHER_WEBSOCKET` | `true` | codex backend: Responses WebSocket, `false` for HTTP |
+| `LOOM_STENOGRAPHER_EVERY` | `1h` | Per-agent cadence |
+| `LOOM_STENOGRAPHER_EVERY_STEPS` | `0` (off) | Also transcribe as soon as an agent has N untranscribed steps in finished turns |
+| `LOOM_STENOGRAPHER_MAX_INPUT_TOKENS` | `24000` | Per request; larger windows are split at turn boundaries |
+| `LOOM_STENOGRAPHER_CONCURRENCY` | `2` | Requests in flight |
+| `LOOM_STENOGRAPHER_DAILY_TOKENS` | `2000000` | Hard daily budget (UTC day) |
+
+## Privacy
+
+- **Redaction.** Transcript text is redacted before it is written to SQLite,
+  and again before anything is sent to the stenographer. This covers private
+  key blocks, authorization headers, bearer tokens, `*_TOKEN=`/`*_KEY=`-style
+  assignments, `--password`-style flags, URL passwords and common API key
+  formats. Redaction is pattern-based and deliberately over-eager. Text is
+  also clipped to small sizes.
+- **Raw spool.** The raw transcript bytes are kept in `/data/raw` only until
+  their turns are transcribed. They are then discarded (`raw_discarded`),
+  and the parsed, redacted rows stay. `LOOM_RAW_MAX_MB` caps the spool even
+  when the stenographer is off. The stenographer reads the parsed rows, so
+  dropping raw bytes loses no contract inference.
+- **What leaves the head.** Only blind stenographer requests go to the
+  endpoint, and only when `LOOM_STENOGRAPHER_HOST` is set. The agent's final
+  message and tool outputs are never sent.
+- **Secrets.** The stenographer key and host are redacted from every stored
+  or logged error, and the status never shows them.
+- **Files.** `events.db` and its `-wal`/`-shm` files are created with mode
+  `0600`.
+
+## Web UI
+
+**Notes → agent node → Thread.** Select an agent node in the Notes map. The
+side pane opens with two tabs: **Summary** (live state and event history) and
+**Thread**. Thread shows one card per turn, newest first, five per page
+(`‹ newer` / `older ›`). Each card shows:
+
+- the title, outcome and check counts, then start and end time, cwd, branch,
+  permission mode, and whether the stenographer has transcribed the turn;
+- the prompt and the agent's final message, both collapsible;
+- the steps: tool, target and `ok`/`exit N`, with their effects (`↳ file_edit
+  …`, commits, pushes, fetches) and each step's contract, collapsed (a step
+  with a failed check opens by default);
+- the turn's contract, grouped as inputs, outputs, preconditions,
+  postconditions, invariants and errors, then the standing contracts checked
+  on the turn.
+
+Each contract item shows a result badge (`pass`, `fail`, `unknown`, `n/a`,
+`review`), its text, its clause, and whether it is inferred or human.
+Hovering the badge shows the reason and evidence (seq, time, event); clicking
+the item pins them. Inferred items have three buttons: **✓** accept, **✗**
+reject, and **✎** edit (change the text and/or the clause JSON; an empty
+clause makes the item descriptive). **+ add contract** adds a human item to the
+turn: pick the kind, then enter the text and an optional clause. Errors from
+the head, such as a clause the kind does not allow, appear inline.
+**transcribe now** runs a stenographer pass for the agent. It is disabled
+while the stenographer is disabled.
+
+**Timeline tab.** Each agent gets a lane (site · session · agent kind) over a
+time axis:
+
+- turns are bars colored by outcome (green done, orange aborted, yellow
+  interrupted, blue running), with a red ring when a check failed;
+- artifacts are ticks (file writes/edits, commits, pushes, fetches);
+- violations are red diamonds.
+
+Pick a range of 1h, 6h, 24h or 7d, or drag across the lanes to zoom into a
+range (**reset zoom** returns). Short turns that would overlap are drawn as
+one striped cluster; click it to zoom in. Clicking a turn, tick or diamond
+opens the turn's card in a detail panel, with `‹`/`›` to step through the run.
+The view refreshes every 30s unless you are zoomed in. Very wide ranges show
+the newest 2000 turns and 3000 artifacts.
+
+**Status line.** The Notes and Timeline toolbars show the stenographer's
+state, tokens used today against the daily budget, the backlog of
+untranscribed turns, the time since the last batch and the last error.
+Hovering shows details. It is refreshed at most every 30s.
+
+## HTTP and MCP
+
+HTTP endpoints accept the browser session or `Authorization: Bearer
+$LOOM_TOKEN`.
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /api/v1/turns?agent_id=&site_id=&run_id=&outcome=&since=&until=&after_seq=&before_seq=&untranscribed=&limit=&order=` | turn summaries (limit 50, max 500) |
+| `GET /api/v1/turns/{id}` | one turn with steps, effects, contracts, checks and evidence |
+| `GET /api/v1/artifacts?kind=&path=&agent_id=&site_id=&turn_id=&since=&until=&limit=` | effects, newest first (limit 50, max 1000) |
+| `GET /api/v1/checks?result=&agent_id=&turn_id=&contract_id=&since=&limit=` | checks, newest first (`result=fail` for violations) |
+| `GET /api/v1/contracts?scope=&scope_ref=&turn_id=&kind=&status=` | contracts |
+| `POST /api/v1/contracts` | `{"scope", "scope_ref", "kind", "text"?, "clause"?, "note"?}`: add a human contract |
+| `PATCH /api/v1/contracts/{id}` | `{"action": "accept\|reject\|edit", "text"?, "clause"?, "note"?}` |
+| `POST /api/v1/probes` | `{"agent_id", "pane_id"?, "probe"}`, `{"site_id", "probe"}` or `{"contract_id", ...}` |
+| `GET /api/v1/steno/status` | stenographer status |
+| `POST /api/v1/steno/transcribe` | `{"agent_id", "max_turns"?}`; waits for the jobs |
+
+The MCP tools `agent_timeline`, `get_turn`, `list_artifacts`,
+`list_violations`, `steno_status` and `run_probe` read this data.
+`set_contract`, `review_contract` and `transcribe_now` write it (they need
+`MCP_READONLY=false`). See [mcp.md](mcp.md). `query_events_sql` can query
+all the tables directly. For example, the turns that wrote to `serve.sh` and
+then failed a check:
+
+```sql
+SELECT t.turn_id, t.started, e.target, c.reason
+FROM effects e JOIN steps s ON s.step_id = e.step_id
+JOIN turns t ON t.turn_id = s.turn_id
+JOIN checks c ON c.turn_id = t.turn_id AND c.result = 'fail'
+WHERE e.basename = 'serve.sh' AND e.kind IN ('file_write', 'file_edit')
+ORDER BY t.started DESC LIMIT 20
+```
