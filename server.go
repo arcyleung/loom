@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"loom/internal/settings"
 	"net/http"
 	"os"
 	"os/exec"
@@ -39,7 +40,7 @@ type Server struct {
 	Steno *Stenographer
 	// Settings holds the head settings (stenographer switch and endpoint);
 	// nil disables /api/v1/settings. Never exposed over MCP.
-	Settings *SettingsStore
+	Settings *settings.SettingsStore
 	// MCP configures the /mcp endpoint.
 	MCP         MCPOptions
 	mcpSessions mcpSessions

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"loom/internal/redact"
+	"loom/internal/settings"
 	"net/http"
 	"os/exec"
 	"slices"
@@ -110,8 +111,8 @@ type StenoOptions struct {
 }
 
 // config is the initial runtime configuration in opts.
-func (o StenoOptions) config() StenoConfig {
-	return StenoConfig{Enabled: !o.Off, Host: o.Host, Key: o.Key, Backend: o.Backend, Model: o.Model, Websocket: o.Websocket,
+func (o StenoOptions) config() settings.StenoConfig {
+	return settings.StenoConfig{Enabled: !o.Off, Host: o.Host, Key: o.Key, Backend: o.Backend, Model: o.Model, Websocket: o.Websocket,
 		Every: o.Every, EverySteps: o.EverySteps, MaxInputTokens: o.MaxInputTokens, Concurrency: o.Concurrency, DailyTokens: o.DailyTokens}
 }
 
@@ -253,7 +254,7 @@ type Stenographer struct {
 
 // stenoRuntime is one configuration snapshot.
 type stenoRuntime struct {
-	cfg     StenoConfig
+	cfg     settings.StenoConfig
 	backend stenoBackend // nil when not usable
 	reason  string       // why passes do not run ("" when active)
 	sem     chan struct{}
@@ -279,8 +280,8 @@ func NewStenographer(l *EventLog, opts StenoOptions) (*Stenographer, error) {
 // the old one; the next pass (or window) uses the new one. When passes
 // resume (off -> on), the schedule restarts from now, so agents that were
 // never transcribed wait one interval instead of all firing at once.
-func (s *Stenographer) Reconfigure(cfg StenoConfig) {
-	cfg.applyDefaults()
+func (s *Stenographer) Reconfigure(cfg settings.StenoConfig) {
+	cfg.ApplyDefaults()
 	rt := &stenoRuntime{cfg: cfg}
 	old := s.rt.Load()
 	if old != nil && cap(old.sem) == cfg.Concurrency {
@@ -291,8 +292,8 @@ func (s *Stenographer) Reconfigure(cfg StenoConfig) {
 	switch {
 	case !cfg.Enabled:
 		rt.reason = "switched off in Settings"
-	case cfg.enableBlocker() != "":
-		rt.reason = cfg.enableBlocker()
+	case cfg.EnableBlocker() != "":
+		rt.reason = cfg.EnableBlocker()
 	}
 	if rt.reason == "" {
 		switch cfg.Backend {
@@ -325,7 +326,7 @@ func (s *Stenographer) Reconfigure(cfg StenoConfig) {
 	s.mu.Unlock()
 	s.rt.Store(rt)
 	if old != nil {
-		s.opts.Logger.Info("stenographer reconfigured", "active", rt.active(), "reason", rt.reason, "backend", cfg.Backend, "model", cfg.Model, "every", shortDuration(cfg.Every), "every_steps", cfg.EverySteps, "daily_tokens", cfg.DailyTokens, "concurrency", cfg.Concurrency)
+		s.opts.Logger.Info("stenographer reconfigured", "active", rt.active(), "reason", rt.reason, "backend", cfg.Backend, "model", cfg.Model, "every", settings.ShortDuration(cfg.Every), "every_steps", cfg.EverySteps, "daily_tokens", cfg.DailyTokens, "concurrency", cfg.Concurrency)
 	}
 	select {
 	case s.wake <- struct{}{}:
@@ -504,7 +505,7 @@ func (s *Stenographer) lastRunOf(b StenoBacklog) time.Time {
 	return s.started
 }
 
-func (s *Stenographer) due(b StenoBacklog, now time.Time, cfg StenoConfig) bool {
+func (s *Stenographer) due(b StenoBacklog, now time.Time, cfg settings.StenoConfig) bool {
 	if b.Turns == 0 {
 		return false
 	}
@@ -886,7 +887,7 @@ func (s *Stenographer) Status(ctx context.Context) (StenoStatus, error) {
 	if st.Enabled {
 		st.State = "idle"
 	}
-	st.Backend, st.Model, st.Every, st.EverySteps = cfg.Backend, cfg.Model, shortDuration(cfg.Every), cfg.EverySteps
+	st.Backend, st.Model, st.Every, st.EverySteps = cfg.Backend, cfg.Model, settings.ShortDuration(cfg.Every), cfg.EverySteps
 	st.MaxInputTokens, st.Concurrency, st.DailyTokens = cfg.MaxInputTokens, cfg.Concurrency, cfg.DailyTokens
 	s.mu.Lock()
 	for a := range s.busy {

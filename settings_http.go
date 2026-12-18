@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"loom/internal/redact"
+	"loom/internal/settings"
 	"net/http"
 	"strings"
 	"time"
@@ -25,7 +26,7 @@ func (s *Server) settingsHTTP(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		writeJSON(w, http.StatusOK, s.Settings.View())
 	case http.MethodPut, http.MethodPatch:
-		var p SettingsPatch
+		var p settings.SettingsPatch
 		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10))
 		dec.DisallowUnknownFields()
 		if err := dec.Decode(&p); err != nil {
@@ -50,7 +51,7 @@ func (s *Server) settingsHTTP(w http.ResponseWriter, r *http.Request) {
 
 // logSettingsChange records a settings event and a log line: which fields
 // changed and the switch, never values.
-func (s *Server) logSettingsChange(ctx context.Context, ch SettingsChange) {
+func (s *Server) logSettingsChange(ctx context.Context, ch settings.SettingsChange) {
 	onOff := map[bool]string{true: "on", false: "off"}
 	text := "stenographer settings changed: " + strings.Join(ch.Changed, ", ")
 	if ch.Enabled != ch.EnabledBefore {
@@ -105,7 +106,7 @@ func (s *Server) settingsStenoTestHTTP(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		raw, _ := json.Marshal(f.val)
-		v, err := parseStenoField(f.name, raw)
+		v, err := settings.ParseStenoField(f.name, raw)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_settings", "detail": err.Error()})
 			return
@@ -120,7 +121,7 @@ func (s *Server) settingsStenoTestHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // stenoConnectionTest lists the endpoint's models. Errors are redacted.
-func stenoConnectionTest(ctx context.Context, client *http.Client, cfg StenoConfig) map[string]any {
+func stenoConnectionTest(ctx context.Context, client *http.Client, cfg settings.StenoConfig) map[string]any {
 	out := map[string]any{"ok": false, "model": cfg.Model, "key_sent": cfg.Key != ""}
 	fail := func(format string, args ...any) map[string]any {
 		out["detail"] = redact.ClipHeadTail(redactCredentials(fmt.Sprintf(format, args...), cfg.Key, cfg.Host), 400)

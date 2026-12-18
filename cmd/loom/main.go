@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"loom/internal/settings"
 	"net/http"
 	"os"
 	"os/signal"
@@ -101,7 +102,7 @@ func main() {
 	// settings saved from the UI ($LOOM_DATA_DIR/settings.json). It runs
 	// only while its master switch is on (LOOM_STENOGRAPHER_ENABLED, default
 	// false) and reconfigures itself when the settings change.
-	stenoEnv, err := loom.StenoEnvFromGetenv(os.Getenv)
+	stenoEnv, err := settings.StenoEnvFromGetenv(os.Getenv)
 	if err != nil {
 		logger.Error("stenographer configuration error", "error", err)
 		os.Exit(2)
@@ -110,7 +111,7 @@ func main() {
 	if *dataDir != "" {
 		settingsPath = filepath.Join(*dataDir, "settings.json")
 	}
-	settings, err := loom.OpenSettingsStore(settingsPath, stenoEnv)
+	settings, err := settings.OpenSettingsStore(settingsPath, stenoEnv)
 	if err != nil {
 		logger.Error("settings initialization failed", "error", err)
 		os.Exit(2)

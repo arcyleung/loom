@@ -1,4 +1,4 @@
-package loom
+package settings
 
 import (
 	"encoding/json"
@@ -49,7 +49,7 @@ const (
 	stenoDefaultDailyTokens    = 2_000_000
 )
 
-func (c *StenoConfig) applyDefaults() {
+func (c *StenoConfig) ApplyDefaults() {
 	if c.Backend == "" {
 		c.Backend = stenoDefaultBackend
 	}
@@ -70,9 +70,9 @@ func (c *StenoConfig) applyDefaults() {
 	}
 }
 
-// enableBlocker says why the switch cannot be on with this configuration
+// EnableBlocker says why the switch cannot be on with this configuration
 // ("" when it can).
-func (c StenoConfig) enableBlocker() string {
+func (c StenoConfig) EnableBlocker() string {
 	switch {
 	case c.Host == "":
 		return "no stenographer host configured"
@@ -176,7 +176,7 @@ func StenoEnvFromGetenv(getenv func(string) string) (StenoEnv, error) {
 			}
 		}
 	}
-	c.applyDefaults()
+	c.ApplyDefaults()
 	return env, errors.Join(errs...)
 }
 
@@ -193,9 +193,9 @@ const (
 	stenoMaxEvery = 7 * 24 * time.Hour
 )
 
-// parseStenoField validates one saved/PUT value. Values are normalized to
+// ParseStenoField validates one saved/PUT value. Values are normalized to
 // bool, string or int64. Errors never echo the value (it may be a key).
-func parseStenoField(name string, raw json.RawMessage) (any, error) {
+func ParseStenoField(name string, raw json.RawMessage) (any, error) {
 	switch name {
 	case "enabled", "websocket":
 		var b bool
@@ -256,13 +256,13 @@ func parseStenoField(name string, raw json.RawMessage) (any, error) {
 		if err != nil || d < stenoMinEvery || d > stenoMaxEvery {
 			return nil, fmt.Errorf("every must be a duration between 1m and 168h, such as 30m or 1h")
 		}
-		return shortDuration(d), nil
+		return ShortDuration(d), nil
 	}
 	return nil, fmt.Errorf("unknown setting %q", name)
 }
 
-// shortDuration formats d without zero units: 1h, 30m, 1h30m.
-func shortDuration(d time.Duration) string {
+// ShortDuration formats d without zero units: 1h, 30m, 1h30m.
+func ShortDuration(d time.Duration) string {
 	out := d.String()
 	if strings.HasSuffix(out, "m0s") {
 		out = strings.TrimSuffix(out, "0s")
@@ -315,7 +315,7 @@ func stenoFieldValue(c StenoConfig, name string) any {
 	case "model":
 		return c.Model
 	case "every":
-		return shortDuration(c.Every)
+		return ShortDuration(c.Every)
 	case "every_steps":
 		return c.EverySteps
 	case "daily_tokens":
@@ -366,7 +366,7 @@ func OpenSettingsStore(path string, env StenoEnv) (*SettingsStore, error) {
 		return nil, fmt.Errorf("settings file %s is not valid JSON", path)
 	}
 	for name, raw := range f.Stenographer {
-		v, err := parseStenoField(name, raw)
+		v, err := ParseStenoField(name, raw)
 		if err != nil {
 			return nil, fmt.Errorf("settings file %s: %w", path, err)
 		}
@@ -384,7 +384,7 @@ func (s *SettingsStore) configLocked(saved map[string]any) StenoConfig {
 	for name, v := range saved {
 		applyStenoField(&c, name, v)
 	}
-	c.applyDefaults()
+	c.ApplyDefaults()
 	return c
 }
 
@@ -461,7 +461,7 @@ func (s *SettingsStore) View() SettingsView {
 		v.Stenographer.Fields[f.name] = sf
 		v.Stenographer.Order = append(v.Stenographer.Order, f.name)
 	}
-	v.Stenographer.EnableBlocker = eff.enableBlocker()
+	v.Stenographer.EnableBlocker = eff.EnableBlocker()
 	v.Stenographer.CanEnable = v.Stenographer.EnableBlocker == ""
 	return v
 }
@@ -528,7 +528,7 @@ func (s *SettingsStore) Update(p SettingsPatch) (SettingsChange, error) {
 			delete(next, name)
 			continue
 		}
-		v, err := parseStenoField(name, raw)
+		v, err := ParseStenoField(name, raw)
 		if err != nil {
 			errs = append(errs, err)
 			continue
@@ -541,7 +541,7 @@ func (s *SettingsStore) Update(p SettingsPatch) (SettingsChange, error) {
 	}
 	before, after := s.configLocked(s.saved), s.configLocked(next)
 	if after.Enabled {
-		if b := after.enableBlocker(); b != "" {
+		if b := after.EnableBlocker(); b != "" {
 			s.mu.Unlock()
 			return SettingsChange{}, fmt.Errorf("the stenographer cannot be on: %s", b)
 		}
