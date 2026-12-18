@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"loom/internal/trajectory"
 	"net/http"
 )
 
@@ -19,22 +20,22 @@ type probeRequest struct {
 	TurnID     string          `json:"turn_id"`
 }
 
-func (s *Server) runProbe(ctx context.Context, req probeRequest, actor string) (ProbeResult, error) {
+func (s *Server) runProbe(ctx context.Context, req probeRequest, actor string) (trajectory.ProbeResult, error) {
 	if s.Prober == nil {
-		return ProbeResult{}, fmt.Errorf("probes are disabled on this head")
+		return trajectory.ProbeResult{}, fmt.Errorf("probes are disabled on this head")
 	}
 	if req.ContractID != "" {
 		if len(req.Probe) > 0 {
-			return ProbeResult{}, fmt.Errorf("give either probe or contract_id, not both")
+			return trajectory.ProbeResult{}, fmt.Errorf("give either probe or contract_id, not both")
 		}
 		return s.Prober.RunContract(ctx, req.ContractID, req.AgentID, req.TurnID, actor)
 	}
 	if len(req.Probe) == 0 {
-		return ProbeResult{}, fmt.Errorf("probe (or contract_id) is required")
+		return trajectory.ProbeResult{}, fmt.Errorf("probe (or contract_id) is required")
 	}
-	spec, err := ParseProbe(req.Probe)
+	spec, err := trajectory.ParseProbe(req.Probe)
 	if err != nil {
-		return ProbeResult{}, err
+		return trajectory.ProbeResult{}, err
 	}
 	return s.Prober.RunAdhoc(ctx, req.AgentID, req.PaneID, req.SiteID, spec, actor)
 }
@@ -55,7 +56,7 @@ func (s *Server) probes(w http.ResponseWriter, r *http.Request) {
 	res, err := s.runProbe(r.Context(), req, "http")
 	if err != nil {
 		status := http.StatusBadRequest
-		if errors.Is(err, ErrNotFound) {
+		if errors.Is(err, trajectory.ErrNotFound) {
 			status = http.StatusNotFound
 		}
 		writeJSON(w, status, map[string]any{"error": "probe_failed", "detail": err.Error()})

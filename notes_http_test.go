@@ -5,6 +5,7 @@ import (
 	"loom/internal/event"
 	"loom/internal/fleet"
 	"loom/internal/notes"
+	"loom/internal/trajectory"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -57,7 +58,7 @@ func TestNotesHTTPGetPutConflict(t *testing.T) {
 
 func TestEventsHTTPIngestQueryAndSearch(t *testing.T) {
 	s, h := testServer(t)
-	l, err := OpenEventLog("")
+	l, err := trajectory.OpenEventLog("")
 	if err != nil {
 		t.Fatal(err)
 	}

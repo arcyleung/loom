@@ -1,4 +1,4 @@
-package loom
+package trajectory
 
 import (
 	"bytes"
@@ -58,7 +58,7 @@ type ProbeSpec struct {
 
 var hexRe = regexp.MustCompile(`^[0-9a-f]+$`)
 
-func hasControl(s string) bool {
+func HasControl(s string) bool {
 	for _, r := range s {
 		if r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) {
 			return true
@@ -76,7 +76,7 @@ func validProbePath(what, p string) error {
 		return fmt.Errorf("%s is required", what)
 	case len(p) > maxProbePath:
 		return fmt.Errorf("%s is longer than %d bytes", what, maxProbePath)
-	case !utf8.ValidString(p) || hasControl(p):
+	case !utf8.ValidString(p) || HasControl(p):
 		return fmt.Errorf("%s must not contain control characters", what)
 	case strings.HasPrefix(p, "~"):
 		return fmt.Errorf("%s: ~ is not expanded; use an absolute path or $cwd", what)
@@ -116,7 +116,7 @@ func pathAndSHA(raw json.RawMessage) (string, string, error) {
 // validLoopbackURL accepts http(s) URLs whose host is 127.0.0.1, localhost or
 // [::1], without credentials.
 func validLoopbackURL(raw string) error {
-	if raw == "" || len(raw) > maxProbeURL || hasControl(raw) || strings.ContainsAny(raw, " \\") || !utf8.ValidString(raw) {
+	if raw == "" || len(raw) > maxProbeURL || HasControl(raw) || strings.ContainsAny(raw, " \\") || !utf8.ValidString(raw) {
 		return fmt.Errorf("http_ok: invalid URL")
 	}
 	u, err := url.Parse(raw)
@@ -223,7 +223,7 @@ func ParseProbe(raw json.RawMessage) (ProbeSpec, error) {
 			err = fmt.Errorf("process_running: pattern is required")
 		case len(p.Pattern) > maxProbePattern:
 			err = fmt.Errorf("process_running: pattern is longer than %d bytes", maxProbePattern)
-		case hasControl(p.Pattern) || !utf8.ValidString(p.Pattern):
+		case HasControl(p.Pattern) || !utf8.ValidString(p.Pattern):
 			err = fmt.Errorf("process_running: pattern must not contain control characters")
 		default:
 			if _, cerr := regexp.CompilePOSIX(p.Pattern); cerr != nil {

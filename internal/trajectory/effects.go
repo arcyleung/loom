@@ -1,4 +1,4 @@
-package loom
+package trajectory
 
 import (
 	"net/url"

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"loom/internal/trajectory"
 	"net/http"
 	"strconv"
 	"strings"
@@ -41,8 +42,8 @@ type turnsArgs struct {
 	Order         string `json:"order"`
 }
 
-func (a turnsArgs) query() (TurnQuery, error) {
-	q := TurnQuery{AgentID: a.AgentID, SiteID: a.SiteID, RunID: a.RunID, Outcome: a.Outcome, AfterSeq: a.AfterSeq, BeforeSeq: a.BeforeSeq, Untranscribed: a.Untranscribed, Limit: a.Limit}
+func (a turnsArgs) query() (trajectory.TurnQuery, error) {
+	q := trajectory.TurnQuery{AgentID: a.AgentID, SiteID: a.SiteID, RunID: a.RunID, Outcome: a.Outcome, AfterSeq: a.AfterSeq, BeforeSeq: a.BeforeSeq, Untranscribed: a.Untranscribed, Limit: a.Limit}
 	switch a.Order {
 	case "", "desc":
 	case "asc":
@@ -70,8 +71,8 @@ type artifactsArgs struct {
 	Limit   int      `json:"limit"`
 }
 
-func (a artifactsArgs) query() (ArtifactQuery, error) {
-	q := ArtifactQuery{Path: strings.TrimSpace(a.Path), AgentID: a.AgentID, SiteID: a.SiteID, TurnID: a.TurnID, Limit: a.Limit}
+func (a artifactsArgs) query() (trajectory.ArtifactQuery, error) {
+	q := trajectory.ArtifactQuery{Path: strings.TrimSpace(a.Path), AgentID: a.AgentID, SiteID: a.SiteID, TurnID: a.TurnID, Limit: a.Limit}
 	for _, k := range append([]string{a.Kind}, a.Kinds...) {
 		for _, item := range strings.Split(k, ",") {
 			if item = strings.TrimSpace(item); item != "" {
@@ -79,8 +80,8 @@ func (a artifactsArgs) query() (ArtifactQuery, error) {
 			}
 		}
 	}
-	if len(q.Path) > maxClauseString || hasControl(q.Path) {
-		return q, fmt.Errorf("path must be at most %d bytes of text", maxClauseString)
+	if len(q.Path) > trajectory.MaxClauseString || trajectory.HasControl(q.Path) {
+		return q, fmt.Errorf("path must be at most %d bytes of text", trajectory.MaxClauseString)
 	}
 	var err error
 	if q.Since, err = parseTimeArg("since", a.Since); err != nil {
@@ -155,7 +156,7 @@ func (s *Server) turnByID(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d, err := s.Events.GetTurn(r.Context(), id)
-	if errors.Is(err, ErrNotFound) {
+	if errors.Is(err, trajectory.ErrNotFound) {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "not_found"})
 		return
 	}
@@ -180,7 +181,7 @@ func (s *Server) artifacts(w http.ResponseWriter, r *http.Request) {
 	a := artifactsArgs{Kinds: r.URL.Query()["kind"], Path: queryGet(r, "path"), AgentID: queryGet(r, "agent_id"), SiteID: queryGet(r, "site_id"), TurnID: queryGet(r, "turn_id"),
 		Since: queryGet(r, "since"), Until: queryGet(r, "until"), Limit: int(lim)}
 	q, qerr := a.query()
-	var out []Artifact
+	var out []trajectory.Artifact
 	if err = errors.Join(err, qerr); err == nil {
 		out, err = s.Events.ListArtifacts(r.Context(), q)
 	}
@@ -205,7 +206,7 @@ func (s *Server) mcpTrajectoryTools() []mcpTool {
 			schema: objSchema(nil, map[string]any{
 				"agent_id":      strProp("only this agent"),
 				"site_id":       strProp("only this site"),
-				"outcome":       map[string]any{"type": "string", "enum": []string{OutcomeDone, OutcomeAborted, OutcomeInterrupted, OutcomeRunning}},
+				"outcome":       map[string]any{"type": "string", "enum": []string{trajectory.OutcomeDone, trajectory.OutcomeAborted, trajectory.OutcomeInterrupted, trajectory.OutcomeRunning}},
 				"since":         strProp("RFC 3339; turns started at or after"),
 				"until":         strProp("RFC 3339; turns started before"),
 				"after_seq":     map[string]any{"type": "integer", "description": "turns whose seq_start is greater"},
@@ -248,7 +249,7 @@ func (s *Server) mcpTrajectoryTools() []mcpTool {
 					return nil, err
 				}
 				d, err := s.Events.GetTurn(ctx, a.TurnID)
-				if errors.Is(err, ErrNotFound) {
+				if errors.Is(err, trajectory.ErrNotFound) {
 					return nil, fmt.Errorf("no turn %q", a.TurnID)
 				}
 				if err != nil {
@@ -261,7 +262,7 @@ func (s *Server) mcpTrajectoryTools() []mcpTool {
 			name: "list_artifacts", title: "List artifacts",
 			description: "Effects agents produced, newest first, with the agent, site, turn (title) and step that produced each: file_write, file_edit, exec (command + exit code), git_commit (sha), git_push, fetch. Answers questions like 'who last touched serve.sh' (path=serve.sh, limit=1). path is a path or glob: without a slash it matches the file name, relative paths and $cwd resolve against each turn's cwd, ** crosses directories, a trailing / means anything below; a path filter looks at file writes/edits unless kind is given.",
 			schema: objSchema(nil, map[string]any{
-				"kind":     map[string]any{"type": "string", "enum": []string{EffectFileWrite, EffectFileEdit, EffectExec, EffectGitCommit, EffectGitPush, EffectFetch}},
+				"kind":     map[string]any{"type": "string", "enum": []string{trajectory.EffectFileWrite, trajectory.EffectFileEdit, trajectory.EffectExec, trajectory.EffectGitCommit, trajectory.EffectGitPush, trajectory.EffectFetch}},
 				"kinds":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "several effect kinds"},
 				"path":     strProp("file path or glob, e.g. serve.sh, scripts/*.sh, /etc/**"),
 				"agent_id": strProp("only this agent"),

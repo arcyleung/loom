@@ -12,6 +12,7 @@ import (
 	"loom/internal/fleet"
 	"loom/internal/notes"
 	"loom/internal/settings"
+	"loom/internal/trajectory"
 	"net/http"
 	"os"
 	"os/exec"
@@ -34,12 +35,12 @@ type Server struct {
 	// store; main replaces it with a file-backed one before serving.
 	Notes *notes.NotesStore
 	// Events is the agent event log; nil disables it.
-	Events *EventLog
+	Events *trajectory.EventLog
 	// Prober runs read-only probes; nil disables them.
-	Prober *Prober
+	Prober *trajectory.Prober
 	// Steno is the stenographer (it may be switched off); nil when the event
 	// log is disabled.
-	Steno *Stenographer
+	Steno *trajectory.Stenographer
 	// Settings holds the head settings (stenographer switch and endpoint);
 	// nil disables /api/v1/settings. Never exposed over MCP.
 	Settings *settings.SettingsStore

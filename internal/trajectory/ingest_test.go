@@ -1,4 +1,4 @@
-package loom
+package trajectory
 
 import (
 	"context"
@@ -89,7 +89,7 @@ func (r *fakeIngestRunner) Run(_ context.Context, _ fleet.Site, cmd string) ([]b
 	return []byte(b.String()), nil
 }
 
-func (r *fakeIngestRunner) append(path, s string) {
+func (r *fakeIngestRunner) Append(path, s string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.files[path].data = append(r.files[path].data, s...)
@@ -225,7 +225,7 @@ func TestIngestTailsRotatesAndResumes(t *testing.T) {
 		t.Fatalf("run after first scan = %+v", r)
 	}
 	// The partial line completes; the next read starts at the stored offset.
-	runner.append(path, `ission-mode"}`+"\n")
+	runner.Append(path, `ission-mode"}`+"\n")
 	if err := ing.ScanSite(ctx, st); err != nil {
 		t.Fatal(err)
 	}
@@ -354,7 +354,7 @@ func TestIngestEndsUnmappedRunAfterCatchUp(t *testing.T) {
 	}
 	// The agent exits; its last lines are still read, then the run ends.
 	delete(runner.maps, "%2")
-	runner.append(path, "b\n")
+	runner.Append(path, "b\n")
 	if err := ing.ScanSite(ctx, st); err != nil {
 		t.Fatal(err)
 	}

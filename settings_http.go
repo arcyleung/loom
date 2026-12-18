@@ -8,6 +8,7 @@ import (
 	"loom/internal/event"
 	"loom/internal/redact"
 	"loom/internal/settings"
+	"loom/internal/trajectory"
 	"net/http"
 	"strings"
 	"time"
@@ -125,7 +126,7 @@ func (s *Server) settingsStenoTestHTTP(w http.ResponseWriter, r *http.Request) {
 func stenoConnectionTest(ctx context.Context, client *http.Client, cfg settings.StenoConfig) map[string]any {
 	out := map[string]any{"ok": false, "model": cfg.Model, "key_sent": cfg.Key != ""}
 	fail := func(format string, args ...any) map[string]any {
-		out["detail"] = redact.ClipHeadTail(redactCredentials(fmt.Sprintf(format, args...), cfg.Key, cfg.Host), 400)
+		out["detail"] = redact.ClipHeadTail(trajectory.RedactCredentials(fmt.Sprintf(format, args...), cfg.Key, cfg.Host), 400)
 		return out
 	}
 	start := time.Now()

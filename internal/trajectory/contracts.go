@@ -1,4 +1,4 @@
-package loom
+package trajectory
 
 import (
 	"context"
@@ -114,7 +114,7 @@ var clauseKinds = []string{ClauseFileWritten, ClauseFileUnchanged, ClauseWritesW
 var effectKinds = map[string]bool{EffectFileWrite: true, EffectFileEdit: true, EffectExec: true, EffectGitCommit: true, EffectGitPush: true, EffectFetch: true}
 
 const (
-	maxClauseString = 1024
+	MaxClauseString = 1024
 	maxClauseBytes  = 4096
 	maxContractNote = 500
 	maxContractText = 500
@@ -151,9 +151,9 @@ func ParseClause(raw json.RawMessage) (Clause, error) {
 		switch {
 		case strings.TrimSpace(c.Str) == "":
 			return fmt.Errorf("%s: value is required", c.Kind)
-		case len(c.Str) > maxClauseString:
-			return fmt.Errorf("%s: value is longer than %d bytes", c.Kind, maxClauseString)
-		case !utf8.ValidString(c.Str) || hasControl(c.Str):
+		case len(c.Str) > MaxClauseString:
+			return fmt.Errorf("%s: value is longer than %d bytes", c.Kind, MaxClauseString)
+		case !utf8.ValidString(c.Str) || HasControl(c.Str):
 			return fmt.Errorf("%s: value must not contain control characters", c.Kind)
 		}
 		return nil
@@ -361,11 +361,11 @@ func validateContract(ctx context.Context, q interface {
 	if !containsString(kinds, in.Kind) {
 		return Clause{}, "", fmt.Errorf("a %s contract must have kind %s", in.Scope, strings.Join(kinds, " or "))
 	}
-	if len(in.Note) > maxContractNote || hasControl(strings.ReplaceAll(in.Note, "\n", " ")) {
+	if len(in.Note) > maxContractNote || HasControl(strings.ReplaceAll(in.Note, "\n", " ")) {
 		return Clause{}, "", fmt.Errorf("note must be at most %d bytes of text", maxContractNote)
 	}
 	text := strings.TrimSpace(in.Text)
-	if len(text) > maxContractText || hasControl(text) {
+	if len(text) > maxContractText || HasControl(text) {
 		return Clause{}, "", fmt.Errorf("text must be one line of at most %d bytes", maxContractText)
 	}
 	var c Clause
@@ -770,7 +770,7 @@ func sortedKeys(m map[string]int) []string {
 	return out
 }
 
-const clauseHelp = `Clause vocabulary (JSON object with one key): {"file_written": "<path or glob>"}, {"file_unchanged": "<path or glob>"}, ` +
+const ClauseHelp = `Clause vocabulary (JSON object with one key): {"file_written": "<path or glob>"}, {"file_unchanged": "<path or glob>"}, ` +
 	`{"writes_within": "<dir, $cwd allowed>"}, {"command_ran": "<substring>"}, {"command_succeeds": "<substring>"}, ` +
 	`{"no_command": "<substring or /regex/>"}, {"min_effects": {"git_commit": 1}}, {"max_effects": {"git_push": 0}}, {"branch_is": "main"}, ` +
 	`{"probe": {...}} with one of file_exists "<path>", file_sha256 ["<path>", "<sha256>"], port_listening {"port": 8010, "addr": "127.0.0.1"}, ` +

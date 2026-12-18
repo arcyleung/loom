@@ -1,4 +1,4 @@
-package loom
+package trajectory_test
 
 import (
 	"bytes"
@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"loom/internal/event"
 	"loom/internal/settings"
+	"loom/internal/trajectory"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -67,8 +68,8 @@ func TestSettingsHTTPAndMCP(t *testing.T) {
 	}
 	env, _ := settings.StenoEnvFromGetenv(func(string) string { return "" })
 	s.Settings, _ = settings.OpenSettingsStore(filepath.Join(t.TempDir(), "settings.json"), env)
-	llm := newFakeLLM(t)
-	steno, _ := NewStenographer(s.Events, StenoOptions{Off: true, Logger: s.Log})
+	llm := trajectory.NewFakeLLM(t)
+	steno, _ := trajectory.NewStenographer(s.Events, trajectory.StenoOptions{Off: true, Logger: s.Log})
 	steno.Reconfigure(s.Settings.StenoConfig())
 	s.Settings.OnStenoChange(steno.Reconfigure)
 	s.Steno = steno
@@ -81,7 +82,7 @@ func TestSettingsHTTPAndMCP(t *testing.T) {
 		t.Fatalf("unauthenticated PUT: %d", rec.Code)
 	}
 	var all []string
-	code, body := rawRequest(t, h, http.MethodPut, "/api/v1/settings", fmt.Sprintf(`{"stenographer":{"enabled":true,"host":%q,"key":%q,"model":"test-model"}}`, llm.srv.URL+"/v1", testSavedKey))
+	code, body := rawRequest(t, h, http.MethodPut, "/api/v1/settings", fmt.Sprintf(`{"stenographer":{"enabled":true,"host":%q,"key":%q,"model":"test-model"}}`, llm.Srv.URL+"/v1", testSavedKey))
 	all = append(all, body)
 	if code != 200 || !strings.Contains(body, `"changed":["enabled","host","key","model"]`) {
 		t.Fatalf("PUT: %d %s", code, body)
@@ -109,7 +110,7 @@ func TestSettingsHTTPAndMCP(t *testing.T) {
 		t.Fatalf("steno_status = %s", out)
 	}
 	// The settings event names the fields, not their values.
-	evs, _ := s.Events.Query(context.Background(), EventQuery{Kinds: []string{event.EventSettings}})
+	evs, _ := s.Events.Query(context.Background(), trajectory.EventQuery{Kinds: []string{event.EventSettings}})
 	if len(evs) != 1 || !strings.Contains(evs[0].Text, "host, key, model") || !strings.Contains(evs[0].Text, "turned on") || evs[0].Attrs["enabled"] != true {
 		t.Fatalf("settings events: %s", mustJSON(evs))
 	}
@@ -139,9 +140,9 @@ func TestSettingsHTTPAndMCP(t *testing.T) {
 	if _, err := s.Settings.Update(settings.SettingsPatch{Stenographer: map[string]json.RawMessage{"key": json.RawMessage(`"sk-second-key-0000"`)}}); err != nil {
 		t.Fatal(err)
 	}
-	steno.RecordError("agent-1", "job-1", fmt.Errorf("upstream echoed %s and sk-second-key-0000 at %s/chat/completions", testSavedKey, llm.srv.URL+"/v1"))
+	steno.RecordError("agent-1", "job-1", fmt.Errorf("upstream echoed %s and sk-second-key-0000 at %s/chat/completions", testSavedKey, llm.Srv.URL+"/v1"))
 	st, _ := steno.Status(context.Background())
-	if e := mustJSON(st.Errors); strings.Contains(e, "sk-second-key-0000") || strings.Contains(e, llm.srv.URL) || !strings.Contains(e, "stenographer host") {
+	if e := mustJSON(st.Errors); strings.Contains(e, "sk-second-key-0000") || strings.Contains(e, llm.Srv.URL) || !strings.Contains(e, "stenographer host") {
 		t.Fatalf("errors not redacted: %s", e)
 	}
 	all = append(all, mustJSON(st))

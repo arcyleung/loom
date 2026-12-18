@@ -1,7 +1,8 @@
-package loom
+package trajectory_test
 
 import (
 	"context"
+	"loom/internal/trajectory"
 	"net/http"
 	"strings"
 	"testing"
@@ -9,8 +10,8 @@ import (
 
 func TestTurnsHTTPAndMCP(t *testing.T) {
 	s, h := liveLayoutServer(t)
-	ing, runner, st := checkerIngest(t, s.Events)
-	runner.append(checkerPath, writeTurn(1, "add a serve script", "/w/sdxl/serve.sh", "make"))
+	ing, runner, st := trajectory.CheckerIngest(t, s.Events)
+	runner.Append(trajectory.CheckerPath, trajectory.WriteTurn(1, "add a serve script", "/w/sdxl/serve.sh", "make"))
 	if err := ing.ScanSite(context.Background(), st); err != nil {
 		t.Fatal(err)
 	}

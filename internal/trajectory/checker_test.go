@@ -1,4 +1,4 @@
-package loom
+package trajectory
 
 import (
 	"context"
@@ -133,9 +133,9 @@ func TestParseClauseRejects(t *testing.T) {
 	}
 }
 
-// claudeTurn renders one Claude Code turn running the given shell commands;
+// ClaudeTurn renders one Claude Code turn running the given shell commands;
 // a command ending in "#fail" exits 1.
-func claudeTurn(n int, cwd, branch, prompt string, cmds ...string) string {
+func ClaudeTurn(n int, cwd, branch, prompt string, cmds ...string) string {
 	ts := func(s int) string { return fmt.Sprintf("2026-12-01T1%d:00:%02d.000Z", n, s) }
 	line := func(v map[string]any) string { b, _ := json.Marshal(v); return string(b) + "\n" }
 	var b strings.Builder
@@ -154,15 +154,15 @@ func claudeTurn(n int, cwd, branch, prompt string, cmds ...string) string {
 	return b.String()
 }
 
-const checkerPath = "/home/u/.claude/projects/-w-sdxl/s.jsonl"
+const CheckerPath = "/home/u/.claude/projects/-w-sdxl/s.jsonl"
 
-// checkerIngest sets up an ingestor over log l with one claude pane on
+// CheckerIngest sets up an ingestor over log l with one claude pane on
 // bmc-40003 whose transcript starts empty.
-func checkerIngest(t *testing.T, l *EventLog) (*Ingestor, *fakeIngestRunner, fleet.SiteState) {
+func CheckerIngest(t *testing.T, l *EventLog) (*Ingestor, *fakeIngestRunner, fleet.SiteState) {
 	t.Helper()
 	runner := &fakeIngestRunner{
-		maps:  map[string]mapResult{"%2": {Status: "exact", Agent: "claude", Path: checkerPath, SessionID: "s"}},
-		files: map[string]*fakeTranscript{checkerPath: {inode: 3, data: nil}},
+		maps:  map[string]mapResult{"%2": {Status: "exact", Agent: "claude", Path: CheckerPath, SessionID: "s"}},
+		files: map[string]*fakeTranscript{CheckerPath: {inode: 3, data: nil}},
 	}
 	m := &fleet.Manager{Runner: runner, ScanInterval: time.Second, States: map[string]*fleet.SiteState{}}
 	ing, err := NewIngestor(m, l, IngestOptions{SpoolDir: filepath.Join(t.TempDir(), "raw"), Redact: true})
@@ -200,8 +200,8 @@ func TestInvariantFiresOnIngest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ing, runner, st := checkerIngest(t, l)
-	runner.append(checkerPath, claudeTurn(1, "/w/sdxl", "main", "tidy up", "ls"))
+	ing, runner, st := CheckerIngest(t, l)
+	runner.Append(CheckerPath, ClaudeTurn(1, "/w/sdxl", "main", "tidy up", "ls"))
 	if err := ing.ScanSite(ctx, st); err != nil {
 		t.Fatal(err)
 	}
@@ -213,7 +213,7 @@ func TestInvariantFiresOnIngest(t *testing.T) {
 	}
 	// One scan later: the force push is a violation, with the artifact's seq
 	// as evidence, before any stenographer ran.
-	runner.append(checkerPath, claudeTurn(2, "/w/sdxl", "main", "ship it", "pytest -q", "git push --force origin main"))
+	runner.Append(CheckerPath, ClaudeTurn(2, "/w/sdxl", "main", "ship it", "pytest -q", "git push --force origin main"))
 	if err := ing.ScanSite(ctx, st); err != nil {
 		t.Fatal(err)
 	}
@@ -237,8 +237,8 @@ func TestInvariantFiresOnIngest(t *testing.T) {
 func TestStenoUpsertKeepsHumanContracts(t *testing.T) {
 	l := openTestLog(t)
 	ctx := context.Background()
-	ing, runner, st := checkerIngest(t, l)
-	runner.append(checkerPath, claudeTurn(1, "/w/sdxl", "main", "build", "make#fail"))
+	ing, runner, st := CheckerIngest(t, l)
+	runner.Append(CheckerPath, ClaudeTurn(1, "/w/sdxl", "main", "build", "make#fail"))
 	if err := ing.ScanSite(ctx, st); err != nil {
 		t.Fatal(err)
 	}
@@ -333,7 +333,7 @@ func TestStenoUpsertKeepsHumanContracts(t *testing.T) {
 		t.Fatal(err)
 	}
 	invs, _ := l.ListContracts(ctx, ContractQuery{Kind: KindInvariant})
-	runner.append(checkerPath, claudeTurn(2, "/w/sdxl", "main", "again", "make"))
+	runner.Append(CheckerPath, ClaudeTurn(2, "/w/sdxl", "main", "again", "make"))
 	if err := ing.ScanSite(ctx, st); err != nil {
 		t.Fatal(err)
 	}

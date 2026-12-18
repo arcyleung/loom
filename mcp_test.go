@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"loom/internal/event"
 	"loom/internal/fleet"
+	"loom/internal/trajectory"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -49,7 +50,7 @@ func liveLayoutServer(t *testing.T) (*Server, http.Handler) {
 		"bmc-40003": site("40003", "/shared_workspace_mfs/arthur/sdxl", "SDXL inference server deployment", "claude"),
 		"bmc-40004": site("40004", "/shared_workspace_mfs/slurm", "", "codex"),
 	}}
-	l, err := OpenEventLog("")
+	l, err := trajectory.OpenEventLog("")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,6 +1,7 @@
-package loom
+package trajectory_test
 
 import (
+	"loom/internal/trajectory"
 	"net/http"
 	"strings"
 	"testing"
@@ -18,14 +19,14 @@ func TestStenoHTTPAndMCP(t *testing.T) {
 	if out["isError"] != true || !strings.Contains(mustJSON(out), "not available") {
 		t.Fatalf("transcribe_now while disabled: %s", mustJSON(out))
 	}
-	llm := newFakeLLM(t)
-	steno, err := NewStenographer(s.Events, StenoOptions{Backend: "chat", Host: llm.srv.URL + "/v1", Key: testStenoKey, Model: "m"})
+	llm := trajectory.NewFakeLLM(t)
+	steno, err := trajectory.NewStenographer(s.Events, trajectory.StenoOptions{Backend: "chat", Host: llm.Srv.URL + "/v1", Key: trajectory.TestStenoKey, Model: "m"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	s.Steno = steno
 	out = callTool(t, h, "steno_status", map[string]any{})
-	if !strings.Contains(mustJSON(out), `"state":"idle"`) || strings.Contains(mustJSON(out), llm.srv.URL) {
+	if !strings.Contains(mustJSON(out), `"state":"idle"`) || strings.Contains(mustJSON(out), llm.Srv.URL) {
 		t.Fatalf("steno_status = %s", mustJSON(out))
 	}
 	out = callTool(t, h, "transcribe_now", map[string]any{"agent_id": "agent-0123"})

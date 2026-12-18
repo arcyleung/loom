@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"loom/internal/event"
 	"loom/internal/notes"
+	"loom/internal/trajectory"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -40,14 +41,14 @@ func (s *Server) NotifyNotes() {
 	}
 }
 
-func parseEventQuery(v map[string][]string) (EventQuery, error) {
+func parseEventQuery(v map[string][]string) (trajectory.EventQuery, error) {
 	get := func(k string) string {
 		if len(v[k]) > 0 {
 			return strings.TrimSpace(v[k][0])
 		}
 		return ""
 	}
-	q := EventQuery{SiteID: get("site_id"), Repo: get("repo"), Text: get("q"), Desc: get("order") == "desc"}
+	q := trajectory.EventQuery{SiteID: get("site_id"), Repo: get("repo"), Text: get("q"), Desc: get("order") == "desc"}
 	for _, k := range []string{"agent_id", "kind"} {
 		for _, raw := range v[k] {
 			for _, item := range strings.Split(raw, ",") {
@@ -202,7 +203,7 @@ func (s *Server) searchNotes(ctx context.Context, q string, logLimit int) (notes
 	}
 	walk(root, 0)
 	if s.Events != nil {
-		hits, err := s.Events.Query(ctx, EventQuery{Text: q, Desc: true, Limit: logLimit})
+		hits, err := s.Events.Query(ctx, trajectory.EventQuery{Text: q, Desc: true, Limit: logLimit})
 		if err != nil {
 			return res, err
 		}

@@ -1,4 +1,4 @@
-package loom
+package trajectory
 
 import (
 	"context"
@@ -226,18 +226,18 @@ func TestProbesRunLocally(t *testing.T) {
 
 var probeSegment = regexp.MustCompile(`printf '(LOOMPRB[0-9a-f]+)\|(\d+)\|begin\\n'; (.*?) 2>&1; printf`)
 
-// probeRunner answers probe batches through fn and records each command.
-type probeRunner struct {
+// ProbeRunner answers probe batches through fn and records each command.
+type ProbeRunner struct {
 	mu       sync.Mutex
 	cmds     []string
-	fn       func(cmd string) (string, int)
+	Fn       func(cmd string) (string, int)
 	err      error
 	inflight atomic.Int32
 	maxSeen  atomic.Int32
 	delay    time.Duration
 }
 
-func (r *probeRunner) Run(_ context.Context, _ fleet.Site, cmd string) ([]byte, error) {
+func (r *ProbeRunner) Run(_ context.Context, _ fleet.Site, cmd string) ([]byte, error) {
 	n := r.inflight.Add(1)
 	defer r.inflight.Add(-1)
 	for {
@@ -258,19 +258,19 @@ func (r *probeRunner) Run(_ context.Context, _ fleet.Site, cmd string) ([]byte, 
 	}
 	var b strings.Builder
 	for _, m := range probeSegment.FindAllStringSubmatch(cmd, -1) {
-		out, rc := r.fn(m[3])
+		out, rc := r.Fn(m[3])
 		fmt.Fprintf(&b, "%s|%s|begin\n%s\n%s|%s|rc=%d\n", m[1], m[2], out, m[1], m[2], rc)
 	}
 	return []byte(b.String()), nil
 }
 
-func (r *probeRunner) commands() []string {
+func (r *ProbeRunner) Commands() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return append([]string(nil), r.cmds...)
 }
 
-func fakeProbeFn(cmd string) (string, int) {
+func FakeProbeFn(cmd string) (string, int) {
 	switch {
 	case strings.HasPrefix(cmd, "test -e '/w/sdxl/serve.sh'"):
 		return "", 0
@@ -285,8 +285,8 @@ func fakeProbeFn(cmd string) (string, int) {
 func TestProberSchedulesBatchesAndStores(t *testing.T) {
 	l := openTestLog(t)
 	ctx := context.Background()
-	ing, runner, st := checkerIngest(t, l)
-	runner.append(checkerPath, claudeTurn(1, "/w/sdxl", "main", "write serve.sh", "ls"))
+	ing, runner, st := CheckerIngest(t, l)
+	runner.Append(CheckerPath, ClaudeTurn(1, "/w/sdxl", "main", "write serve.sh", "ls"))
 	if err := ing.ScanSite(ctx, st); err != nil {
 		t.Fatal(err)
 	}
@@ -295,7 +295,7 @@ func TestProberSchedulesBatchesAndStores(t *testing.T) {
 	// The prober's manager knows the live agent on the site.
 	st.Site.Name = "bmc-40003"
 	ing.mgr.States["bmc-40003"] = &st
-	pr := &probeRunner{fn: fakeProbeFn}
+	pr := &ProbeRunner{Fn: FakeProbeFn}
 	p := NewProber(ing.mgr, l, ProberOptions{Every: time.Hour, Tick: time.Second})
 	p.runner = pr
 
@@ -313,7 +313,7 @@ func TestProberSchedulesBatchesAndStores(t *testing.T) {
 	if err := p.Pass(ctx); err != nil {
 		t.Fatal(err)
 	}
-	cmds := pr.commands()
+	cmds := pr.Commands()
 	if len(cmds) != 1 || !strings.Contains(cmds[0], "test -e '/w/sdxl/serve.sh'") || !strings.Contains(cmds[0], "ss -ltnH") || strings.Contains(cmds[0], "tmux") {
 		t.Fatalf("one batched ssh exec expected, got %q", cmds)
 	}
@@ -337,8 +337,8 @@ func TestProberSchedulesBatchesAndStores(t *testing.T) {
 	if err := p.Pass(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if len(pr.commands()) != 1 {
-		t.Fatalf("probes re-ran: %d", len(pr.commands()))
+	if len(pr.Commands()) != 1 {
+		t.Fatalf("probes re-ran: %d", len(pr.Commands()))
 	}
 	// Once due again, an unchanged result keeps its evidence and does not
 	// log another violation.
@@ -347,8 +347,8 @@ func TestProberSchedulesBatchesAndStores(t *testing.T) {
 		t.Fatal(err)
 	}
 	ic2, _ := l.ListChecks(ctx, CheckQuery{ContractID: inv.ID})
-	if len(pr.commands()) != 2 || ic2[0].EvidenceSeq != ic[0].EvidenceSeq || queryInt(t, l, `SELECT count(*) FROM events WHERE kind = 'violation'`) != 1 {
-		t.Fatalf("re-run: cmds %d, check %+v", len(pr.commands()), ic2)
+	if len(pr.Commands()) != 2 || ic2[0].EvidenceSeq != ic[0].EvidenceSeq || queryInt(t, l, `SELECT count(*) FROM events WHERE kind = 'violation'`) != 1 {
+		t.Fatalf("re-run: cmds %d, check %+v", len(pr.Commands()), ic2)
 	}
 
 	// A postcondition probe that cannot run stays unknown and is retried on
@@ -367,16 +367,16 @@ func TestProberSchedulesBatchesAndStores(t *testing.T) {
 	pr.mu.Lock()
 	pr.err = nil
 	pr.mu.Unlock()
-	n := len(pr.commands())
+	n := len(pr.Commands())
 	_ = p.Pass(ctx)
-	if len(pr.commands()) != n {
+	if len(pr.Commands()) != n {
 		t.Fatal("retried before the retry delay")
 	}
 	_, _ = l.w.Exec(`UPDATE checks SET checked_at = '2000-01-01T00:00:00.000000000Z' WHERE contract_id = ?`, post2.ID)
 	_ = p.Pass(ctx)
 	c2, _ = l.ListChecks(ctx, CheckQuery{ContractID: post2.ID})
-	if len(pr.commands()) != n+1 || c2[0].Result != ResultUnknown || c2[0].Attempts != 2 {
-		t.Fatalf("retry: cmds %d, check %+v", len(pr.commands())-n, c2[0])
+	if len(pr.Commands()) != n+1 || c2[0].Result != ResultUnknown || c2[0].Attempts != 2 {
+		t.Fatalf("retry: cmds %d, check %+v", len(pr.Commands())-n, c2[0])
 	}
 }
 
@@ -384,7 +384,7 @@ func TestProberSiteConcurrency(t *testing.T) {
 	l := openTestLog(t)
 	st := fleet.SiteState{Site: fleet.Site{ID: "s1"}, Status: "healthy"}
 	m := &fleet.Manager{States: map[string]*fleet.SiteState{"s1": &st}}
-	pr := &probeRunner{fn: fakeProbeFn, delay: 30 * time.Millisecond}
+	pr := &ProbeRunner{Fn: FakeProbeFn, delay: 30 * time.Millisecond}
 	p := NewProber(m, l, ProberOptions{Concurrency: 2})
 	p.runner = pr
 	var wg sync.WaitGroup

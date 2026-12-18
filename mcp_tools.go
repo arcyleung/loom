@@ -8,6 +8,7 @@ import (
 	"loom/internal/fleet"
 	"loom/internal/notes"
 	"loom/internal/redact"
+	"loom/internal/trajectory"
 	"sort"
 	"strings"
 	"time"
@@ -143,7 +144,7 @@ func (s *Server) summarizeAgents(ctx context.Context, agents []fleet.AgentPane) 
 	for _, a := range agents {
 		sum := agentSummary{AgentPane: a, Notes: userNotes(data, a.AgentID)}
 		if s.Events != nil {
-			if evs, err := s.Events.Query(ctx, EventQuery{AgentIDs: []string{a.AgentID}, Kinds: []string{event.EventSend, event.EventAsk, event.EventReply, event.EventTimeout}, Desc: true, Limit: 1}); err == nil && len(evs) == 1 {
+			if evs, err := s.Events.Query(ctx, trajectory.EventQuery{AgentIDs: []string{a.AgentID}, Kinds: []string{event.EventSend, event.EventAsk, event.EventReply, event.EventTimeout}, Desc: true, Limit: 1}); err == nil && len(evs) == 1 {
 				e := evs[0]
 				e.Text = truncateRunes(e.Text, 500)
 				sum.LastMessage = &e
@@ -270,7 +271,7 @@ func (s *Server) toolFindAgents(ctx context.Context, _ *mcpCall, args json.RawMe
 	for _, sum := range s.summarizeAgents(ctx, agents) {
 		fields := map[string]string{"title": sum.Title, "cwd": sum.CWD, "tag": sum.Tag, "notes": strings.Join(sum.Notes, "\n")}
 		if s.Events != nil {
-			if evs, err := s.Events.Query(ctx, EventQuery{AgentIDs: []string{sum.AgentID}, Desc: true, Limit: 30}); err == nil {
+			if evs, err := s.Events.Query(ctx, trajectory.EventQuery{AgentIDs: []string{sum.AgentID}, Desc: true, Limit: 30}); err == nil {
 				var texts []string
 				for _, e := range evs {
 					texts = append(texts, e.Text)
@@ -391,7 +392,7 @@ func (s *Server) toolQueryEvents(ctx context.Context, _ *mcpCall, args json.RawM
 	if err := decodeArgs(args, &a); err != nil {
 		return nil, err
 	}
-	q := EventQuery{AgentIDs: a.AgentIDs, SiteID: a.SiteID, Kinds: a.Kinds, Repo: a.Repo, Text: a.Text, AfterSeq: a.AfterSeq, BeforeSeq: a.BeforeSeq, Limit: a.Limit, Desc: a.Order == "desc"}
+	q := trajectory.EventQuery{AgentIDs: a.AgentIDs, SiteID: a.SiteID, Kinds: a.Kinds, Repo: a.Repo, Text: a.Text, AfterSeq: a.AfterSeq, BeforeSeq: a.BeforeSeq, Limit: a.Limit, Desc: a.Order == "desc"}
 	for _, t := range []struct {
 		raw string
 		dst *time.Time

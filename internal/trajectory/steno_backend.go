@@ -1,4 +1,4 @@
-package loom
+package trajectory
 
 import (
 	"bytes"
@@ -115,11 +115,11 @@ func (b *codexBackend) complete(ctx context.Context, req stenoRequest) (stenoRep
 	out, runErr := cmd.CombinedOutput()
 	reply.TokensUsed = parseCodexTokens(out)
 	if runErr != nil {
-		return reply, fmt.Errorf("codex exec: %v: %s", runErr, redact.ClipHeadTail(redactCredentials(strings.TrimSpace(string(out)), b.key, b.host), 600))
+		return reply, fmt.Errorf("codex exec: %v: %s", runErr, redact.ClipHeadTail(RedactCredentials(strings.TrimSpace(string(out)), b.key, b.host), 600))
 	}
 	content, err := os.ReadFile(outPath)
 	if err != nil {
-		return reply, fmt.Errorf("codex exec wrote no output: %s", redact.ClipHeadTail(redactCredentials(strings.TrimSpace(string(out)), b.key, b.host), 600))
+		return reply, fmt.Errorf("codex exec wrote no output: %s", redact.ClipHeadTail(RedactCredentials(strings.TrimSpace(string(out)), b.key, b.host), 600))
 	}
 	reply.Content = content
 	return reply, nil
@@ -198,7 +198,7 @@ func (b *chatBackend) complete(ctx context.Context, req stenoRequest) (stenoRepl
 	}
 	hreq, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(b.host, "/")+"/chat/completions", bytes.NewReader(body))
 	if err != nil {
-		return reply, fmt.Errorf("chat request: %s", redactCredentials(err.Error(), b.key, b.host))
+		return reply, fmt.Errorf("chat request: %s", RedactCredentials(err.Error(), b.key, b.host))
 	}
 	hreq.Header.Set("Content-Type", "application/json")
 	if b.key != "" {
@@ -206,7 +206,7 @@ func (b *chatBackend) complete(ctx context.Context, req stenoRequest) (stenoRepl
 	}
 	resp, err := b.client.Do(hreq)
 	if err != nil {
-		return reply, fmt.Errorf("chat request: %s", redactCredentials(err.Error(), b.key, b.host))
+		return reply, fmt.Errorf("chat request: %s", RedactCredentials(err.Error(), b.key, b.host))
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
@@ -230,7 +230,7 @@ func (b *chatBackend) complete(ctx context.Context, req stenoRequest) (stenoRepl
 	_ = json.Unmarshal(data, &cr)
 	reply.TokensIn, reply.TokensOut, reply.TokensUsed = cr.Usage.PromptTokens, cr.Usage.CompletionTokens, cr.Usage.TotalTokens
 	if resp.StatusCode != http.StatusOK {
-		return reply, fmt.Errorf("chat completions: HTTP %d: %s", resp.StatusCode, redact.ClipHeadTail(redactCredentials(strings.TrimSpace(string(data)), b.key, b.host), 600))
+		return reply, fmt.Errorf("chat completions: HTTP %d: %s", resp.StatusCode, redact.ClipHeadTail(RedactCredentials(strings.TrimSpace(string(data)), b.key, b.host), 600))
 	}
 	if len(cr.Choices) == 0 {
 		return reply, fmt.Errorf("chat completions: no choices in reply")

@@ -1,4 +1,4 @@
-package loom
+package trajectory
 
 import (
 	"context"
@@ -11,9 +11,9 @@ import (
 	"testing"
 )
 
-// writeTurn renders a Claude Code turn that writes one file and runs one
+// WriteTurn renders a Claude Code turn that writes one file and runs one
 // command.
-func writeTurn(n int, prompt, file, cmd string) string {
+func WriteTurn(n int, prompt, file, cmd string) string {
 	ts := func(s int) string { return fmt.Sprintf("2026-12-02T1%d:00:%02d.000Z", n, s) }
 	line := func(v map[string]any) string { b, _ := json.Marshal(v); return string(b) + "\n" }
 	var b strings.Builder
@@ -30,9 +30,9 @@ func writeTurn(n int, prompt, file, cmd string) string {
 func TestTurnsTimelineDetailAndArtifacts(t *testing.T) {
 	f := newStenoFixture(t, StenoOptions{})
 	ctx := context.Background()
-	f.scan(t, writeTurn(1, "add a serve script\nwith details", "/w/sdxl/serve.sh", "make"))
-	f.scan(t, writeTurn(2, "add the run script", "scripts/run.sh", "sh scripts/run.sh"))
-	f.scan(t, writeTurn(3, "fix the serve script", "/w/sdxl/serve.sh", "pytest -q"))
+	f.scan(t, WriteTurn(1, "add a serve script\nwith details", "/w/sdxl/serve.sh", "make"))
+	f.scan(t, WriteTurn(2, "add the run script", "scripts/run.sh", "sh scripts/run.sh"))
+	f.scan(t, WriteTurn(3, "fix the serve script", "/w/sdxl/serve.sh", "pytest -q"))
 	if b, _, _ := f.steno.TranscribeNow(ctx, f.agent, 2); b.Turns != 2 {
 		t.Fatalf("transcribe = %+v", b)
 	}

@@ -1,4 +1,4 @@
-package loom
+package trajectory
 
 import (
 	"context"
@@ -480,7 +480,7 @@ func (s *Stenographer) redact(text string) string {
 	return redact.RedactSecrets(text)
 }
 
-func redactCredentials(text, key, host string) string {
+func RedactCredentials(text, key, host string) string {
 	if key != "" {
 		text = strings.ReplaceAll(text, key, redact.Redacted)
 	}
@@ -877,7 +877,7 @@ func (s *Stenographer) discardTranscribed(ctx context.Context, runID string) err
 
 // Status reports the stenographer's state, budget, backlog and recent jobs.
 func (s *Stenographer) Status(ctx context.Context) (StenoStatus, error) {
-	st, err := stenoStatusBase(ctx, s.log)
+	st, err := StenoStatusBase(ctx, s.log)
 	if err != nil {
 		return st, err
 	}
@@ -929,9 +929,9 @@ func (s *Stenographer) budgetHitToday(now time.Time) bool {
 	return s.budgetHit.Equal(utcDay(now))
 }
 
-// stenoStatusBase fills the parts of the status that come from the database
+// StenoStatusBase fills the parts of the status that come from the database
 // (also shown when the stenographer is disabled).
-func stenoStatusBase(ctx context.Context, l *EventLog) (StenoStatus, error) {
+func StenoStatusBase(ctx context.Context, l *EventLog) (StenoStatus, error) {
 	now := time.Now().UTC()
 	st := StenoStatus{State: "disabled", BudgetResets: utcDay(now).Add(24 * time.Hour), Running: []string{}, Errors: []StenoError{}}
 	var err error

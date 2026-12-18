@@ -9,6 +9,7 @@ import (
 	"loom/internal/fleet"
 	"loom/internal/notes"
 	"loom/internal/settings"
+	"loom/internal/trajectory"
 	"net/http"
 	"os"
 	"os/signal"
@@ -66,7 +67,7 @@ func main() {
 		os.Exit(2)
 	}
 	server.Notes = notes
-	events, err := loom.OpenEventLog(eventsPath)
+	events, err := trajectory.OpenEventLog(eventsPath)
 	if err != nil {
 		logger.Error("event log initialization failed", "error", err)
 		os.Exit(2)
@@ -81,7 +82,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	manager.Start(ctx)
-	var spool *loom.Spool
+	var spool *trajectory.Spool
 	if *ingestEnabled {
 		spoolDir := ""
 		if *dataDir != "" {
@@ -91,7 +92,7 @@ func main() {
 		if rawMax <= 0 {
 			rawMax = -1
 		}
-		ingestor, err := loom.NewIngestor(manager, events, loom.IngestOptions{SpoolDir: spoolDir, MaxBytes: envInt64("LOOM_INGEST_MAX_BYTES", 0), RawMaxBytes: rawMax, Redact: envBool("LOOM_REDACT", true), Logger: logger, Notify: server.NotifyNotes})
+		ingestor, err := trajectory.NewIngestor(manager, events, trajectory.IngestOptions{SpoolDir: spoolDir, MaxBytes: envInt64("LOOM_INGEST_MAX_BYTES", 0), RawMaxBytes: rawMax, Redact: envBool("LOOM_REDACT", true), Logger: logger, Notify: server.NotifyNotes})
 		if err != nil {
 			logger.Error("ingest initialization failed", "error", err)
 			os.Exit(2)
@@ -120,7 +121,7 @@ func main() {
 		os.Exit(2)
 	}
 	server.Settings = settings
-	steno, err := loom.NewStenographer(events, loom.StenoOptions{Off: true, Spool: spool, Logger: logger, Notify: server.NotifyNotes})
+	steno, err := trajectory.NewStenographer(events, trajectory.StenoOptions{Off: true, Spool: spool, Logger: logger, Notify: server.NotifyNotes})
 	if err != nil {
 		logger.Error("stenographer initialization failed", "error", err)
 		os.Exit(2)
@@ -134,7 +135,7 @@ func main() {
 		logger.Info("stenographer configured", "enabled", st.Enabled, "switch", st.Switch, "reason", st.DisabledReason, "backend", st.Backend, "model", st.Model, "every", st.Every, "every_steps", st.EverySteps, "daily_tokens", st.DailyTokens)
 	}
 	if envBool("LOOM_PROBES", true) {
-		prober := loom.NewProber(manager, events, loom.ProberOptions{Every: envDuration("LOOM_PROBE_EVERY", 0), Concurrency: int(envInt64("LOOM_PROBE_CONCURRENCY", 0)), Logger: logger, Notify: server.NotifyNotes})
+		prober := trajectory.NewProber(manager, events, trajectory.ProberOptions{Every: envDuration("LOOM_PROBE_EVERY", 0), Concurrency: int(envInt64("LOOM_PROBE_CONCURRENCY", 0)), Logger: logger, Notify: server.NotifyNotes})
 		server.Prober = prober
 		prober.Start(ctx)
 		defer prober.Close()

@@ -5,6 +5,7 @@ import (
 	"loom/internal/event"
 	"loom/internal/fleet"
 	"loom/internal/notes"
+	"loom/internal/trajectory"
 	"strings"
 	"testing"
 	"time"
@@ -83,7 +84,7 @@ func TestMCPSendToAgent(t *testing.T) {
 			t.Fatalf("command %q missing %q", cmd, want)
 		}
 	}
-	evs, _ := s.Events.Query(context.Background(), EventQuery{AgentIDs: []string{agentID}, Kinds: []string{event.EventSend}})
+	evs, _ := s.Events.Query(context.Background(), trajectory.EventQuery{AgentIDs: []string{agentID}, Kinds: []string{event.EventSend}})
 	if len(evs) != 1 || evs[0].Actor != "claude-code" || evs[0].Source != "mcp" {
 		t.Fatalf("send not logged with actor: %+v", evs)
 	}

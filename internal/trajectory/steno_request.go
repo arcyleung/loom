@@ -1,4 +1,4 @@
-package loom
+package trajectory
 
 import (
 	"bytes"
@@ -490,5 +490,5 @@ Return exactly one entry per input turn (same turn_id), with one entry per step 
 Each item is {"text": "<one-line statement>", "clause": <null or clause>}. text is always required. Give a clause only when the statement is mechanically checkable with the vocabulary below; otherwise clause is null. Keep lists short and high-signal (usually 0-3 items each; steps need fewer). Do not repeat active_human_contracts.
 
 A clause is a string containing ONE JSON object with exactly one key:
-` + clauseHelp + `
+` + ClauseHelp + `
 Clause rules: preconditions and inputs may only use branch_is. outputs and postconditions may use any clause except branch_is (e.g. file_written, command_succeeds, min_effects). invariants may only use file_unchanged, writes_within, no_command or max_effects. errors may use command_ran, command_succeeds, no_command, file_unchanged, min_effects or max_effects, judged at the end of the turn (e.g. no_command "git push" if a failure should stop a push); usually they have no clause. Use paths and command substrings that appear in the input; prefer relative paths or $cwd. Never invent probes for ports or URLs that the input does not mention.`

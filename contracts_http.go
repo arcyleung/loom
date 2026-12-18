@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"loom/internal/trajectory"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -25,7 +26,7 @@ const scopeHelp = `Design-by-contract kinds: input (what it consumes), output (w
 
 // writeErr maps validation and lookup errors to HTTP statuses.
 func writeContractErr(w http.ResponseWriter, err error) {
-	if errors.Is(err, ErrNotFound) {
+	if errors.Is(err, trajectory.ErrNotFound) {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "not_found"})
 		return
 	}
@@ -34,8 +35,8 @@ func writeContractErr(w http.ResponseWriter, err error) {
 
 // checkContractSite rejects site-scoped contracts for sites Loom does not
 // know.
-func (s *Server) checkContractSite(in ContractInput) error {
-	if in.Scope != ScopeSite {
+func (s *Server) checkContractSite(in trajectory.ContractInput) error {
+	if in.Scope != trajectory.ScopeSite {
 		return nil
 	}
 	var ids []string
@@ -59,7 +60,7 @@ func (s *Server) contracts(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		v := r.URL.Query()
 		limit, _ := strconv.Atoi(v.Get("limit"))
-		cs, err := s.Events.ListContracts(r.Context(), ContractQuery{Scope: v.Get("scope"), ScopeRef: v.Get("scope_ref"), TurnID: v.Get("turn_id"), Kind: v.Get("kind"), Status: v.Get("status"), Limit: limit})
+		cs, err := s.Events.ListContracts(r.Context(), trajectory.ContractQuery{Scope: v.Get("scope"), ScopeRef: v.Get("scope_ref"), TurnID: v.Get("turn_id"), Kind: v.Get("kind"), Status: v.Get("status"), Limit: limit})
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "query_failed"})
 			return
@@ -67,7 +68,7 @@ func (s *Server) contracts(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"schema": "loom.contracts.v1", "contracts": cs})
 	case http.MethodPost:
 		var req struct {
-			ContractInput
+			trajectory.ContractInput
 			By string `json:"by"`
 		}
 		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
@@ -80,7 +81,7 @@ func (s *Server) contracts(w http.ResponseWriter, r *http.Request) {
 			writeContractErr(w, err)
 			return
 		}
-		c, err := s.Events.CreateContract(r.Context(), req.ContractInput, HumanAuthor(req.By))
+		c, err := s.Events.CreateContract(r.Context(), req.ContractInput, trajectory.HumanAuthor(req.By))
 		if err != nil {
 			writeContractErr(w, err)
 			return
@@ -92,10 +93,10 @@ func (s *Server) contracts(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Server) contractChecks(ctx context.Context, id string) []CheckView {
-	checks, err := s.Events.ListChecks(ctx, CheckQuery{ContractID: id, Limit: 50})
+func (s *Server) contractChecks(ctx context.Context, id string) []trajectory.CheckView {
+	checks, err := s.Events.ListChecks(ctx, trajectory.CheckQuery{ContractID: id, Limit: 50})
 	if err != nil {
-		return []CheckView{}
+		return []trajectory.CheckView{}
 	}
 	return checks
 }
@@ -134,7 +135,7 @@ func (s *Server) contractByID(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_json", "detail": err.Error()})
 			return
 		}
-		c, err := s.Events.ReviewContractEdit(r.Context(), id, req.Action, ContractEdit{Clause: req.Clause, Text: req.Text, Note: req.Note}, HumanAuthor(req.By))
+		c, err := s.Events.ReviewContractEdit(r.Context(), id, req.Action, trajectory.ContractEdit{Clause: req.Clause, Text: req.Text, Note: req.Note}, trajectory.HumanAuthor(req.By))
 		if err != nil {
 			writeContractErr(w, err)
 			return
@@ -158,9 +159,9 @@ func (s *Server) checks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	v := r.URL.Query()
-	q := CheckQuery{Result: v.Get("result"), AgentID: v.Get("agent_id"), TurnID: v.Get("turn_id"), ContractID: v.Get("contract_id")}
+	q := trajectory.CheckQuery{Result: v.Get("result"), AgentID: v.Get("agent_id"), TurnID: v.Get("turn_id"), ContractID: v.Get("contract_id")}
 	q.Limit, _ = strconv.Atoi(v.Get("limit"))
-	if q.Result != "" && q.Result != ResultPass && q.Result != ResultFail && q.Result != ResultUnknown {
+	if q.Result != "" && q.Result != trajectory.ResultPass && q.Result != trajectory.ResultFail && q.Result != trajectory.ResultUnknown {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_query", "detail": "result must be pass, fail or unknown"})
 		return
 	}
@@ -191,7 +192,7 @@ func mcpAuthor(call *mcpCall) string {
 	if len(client) > 48 {
 		client = client[:48]
 	}
-	return HumanAuthor("mcp:" + client)
+	return trajectory.HumanAuthor("mcp:" + client)
 }
 
 func clauseProp(desc string) map[string]any {
@@ -224,7 +225,7 @@ func (s *Server) mcpContractTools() []mcpTool {
 				if err := decodeArgs(args, &a); err != nil {
 					return nil, err
 				}
-				q := CheckQuery{Result: ResultFail, AgentID: a.AgentID, TurnID: a.TurnID, Limit: a.Limit}
+				q := trajectory.CheckQuery{Result: trajectory.ResultFail, AgentID: a.AgentID, TurnID: a.TurnID, Limit: a.Limit}
 				if q.Limit <= 0 {
 					q.Limit = 50
 				}
@@ -244,11 +245,11 @@ func (s *Server) mcpContractTools() []mcpTool {
 		},
 		{
 			name: "set_contract", title: "Set contract", write: true,
-			description: "Add a human-authored contract clause that Loom's deterministic checker evaluates against agents' recorded effects and read-only probes. Human contracts are never overwritten by the stenographer. " + scopeHelp + " " + clauseHelp,
+			description: "Add a human-authored contract clause that Loom's deterministic checker evaluates against agents' recorded effects and read-only probes. Human contracts are never overwritten by the stenographer. " + scopeHelp + " " + trajectory.ClauseHelp,
 			schema: objSchema([]string{"scope", "kind"}, map[string]any{
-				"scope":     map[string]any{"type": "string", "enum": []string{ScopeStep, ScopeTurn, ScopeAgent, ScopeSite, ScopeGlobal}},
+				"scope":     map[string]any{"type": "string", "enum": []string{trajectory.ScopeStep, trajectory.ScopeTurn, trajectory.ScopeAgent, trajectory.ScopeSite, trajectory.ScopeGlobal}},
 				"scope_ref": strProp("step_id, turn_id, agent_id or site id; empty for global"),
-				"kind":      map[string]any{"type": "string", "enum": []string{KindInput, KindOutput, KindPre, KindPost, KindInvariant, KindError, KindExpects}},
+				"kind":      map[string]any{"type": "string", "enum": []string{trajectory.KindInput, trajectory.KindOutput, trajectory.KindPre, trajectory.KindPost, trajectory.KindInvariant, trajectory.KindError, trajectory.KindExpects}},
 				"text":      strProp("one-line human-readable statement (required when there is no clause)"),
 				"clause":    clauseProp("optional clause object, e.g. {\"no_command\": \"git push --force\"}; omit for a descriptive item"),
 				"note":      strProp("optional short explanation"),
@@ -257,7 +258,7 @@ func (s *Server) mcpContractTools() []mcpTool {
 				if s.Events == nil {
 					return nil, fmt.Errorf("the event log is disabled on this head")
 				}
-				var in ContractInput
+				var in trajectory.ContractInput
 				if err := decodeArgs(args, &in); err != nil {
 					return nil, err
 				}
@@ -274,10 +275,10 @@ func (s *Server) mcpContractTools() []mcpTool {
 		},
 		{
 			name: "review_contract", title: "Review contract", write: true,
-			description: "Accept, reject or edit a contract (typically one the stenographer inferred). Reviewed contracts are never replaced by later stenographer passes; rejected ones are no longer checked. Inferred invariants are only enforced once accepted. edit replaces the clause (same scope and kind; null makes it descriptive), the text and/or the note. " + clauseHelp,
+			description: "Accept, reject or edit a contract (typically one the stenographer inferred). Reviewed contracts are never replaced by later stenographer passes; rejected ones are no longer checked. Inferred invariants are only enforced once accepted. edit replaces the clause (same scope and kind; null makes it descriptive), the text and/or the note. " + trajectory.ClauseHelp,
 			schema: objSchema([]string{"contract_id", "action"}, map[string]any{
 				"contract_id": strProp("contract id (c-...)"),
-				"action":      map[string]any{"type": "string", "enum": []string{ReviewAccept, ReviewReject, ReviewEdit}},
+				"action":      map[string]any{"type": "string", "enum": []string{trajectory.ReviewAccept, trajectory.ReviewReject, trajectory.ReviewEdit}},
 				"clause":      map[string]any{"type": []string{"object", "null"}, "description": "new clause for edit (null makes the contract descriptive)"},
 				"text":        strProp("new statement for edit"),
 				"note":        strProp("new note for edit"),
@@ -296,9 +297,9 @@ func (s *Server) mcpContractTools() []mcpTool {
 				if err := decodeArgs(args, &a); err != nil {
 					return nil, err
 				}
-				c, err := s.Events.ReviewContractEdit(ctx, a.ContractID, a.Action, ContractEdit{Clause: a.Clause, Text: a.Text, Note: a.Note}, mcpAuthor(call))
+				c, err := s.Events.ReviewContractEdit(ctx, a.ContractID, a.Action, trajectory.ContractEdit{Clause: a.Clause, Text: a.Text, Note: a.Note}, mcpAuthor(call))
 				if err != nil {
-					if errors.Is(err, ErrNotFound) {
+					if errors.Is(err, trajectory.ErrNotFound) {
 						return nil, fmt.Errorf("no contract %q", a.ContractID)
 					}
 					return nil, err

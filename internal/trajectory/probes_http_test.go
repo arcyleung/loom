@@ -1,9 +1,10 @@
-package loom
+package trajectory_test
 
 import (
 	"context"
 	"encoding/json"
 	"loom/internal/fleet"
+	"loom/internal/trajectory"
 	"net/http"
 	"strings"
 	"testing"
@@ -12,13 +13,13 @@ import (
 func TestProbesHTTPAndMCP(t *testing.T) {
 	s, h := liveLayoutServer(t)
 	s.MCP.ReadOnly = true
-	pr := &probeRunner{fn: func(cmd string) (string, int) {
+	pr := &trajectory.ProbeRunner{Fn: func(cmd string) (string, int) {
 		if strings.HasPrefix(cmd, "ss -ltnH") {
 			return "LISTEN 0 4096 0.0.0.0:7860 0.0.0.0:*", 0
 		}
-		return fakeProbeFn(cmd)
+		return trajectory.FakeProbeFn(cmd)
 	}}
-	s.Prober = NewProber(s.Manager, s.Events, ProberOptions{})
+	s.Prober = trajectory.NewProber(s.Manager, s.Events, trajectory.ProberOptions{})
 	s.Prober.SetRunner(pr)
 	agentID := fleet.SessionNodeID("bmc-40003", liveSock, "0")
 
@@ -43,13 +44,13 @@ func TestProbesHTTPAndMCP(t *testing.T) {
 	if r["result"] != "fail" || r["path"] != "/shared_workspace_mfs/arthur/sdxl/serve.sh" {
 		t.Fatalf("run_probe = %s", mustJSON(out))
 	}
-	for _, c := range pr.commands() {
+	for _, c := range pr.Commands() {
 		if strings.Contains(c, "tmux") || strings.Contains(c, "send-keys") {
 			t.Fatalf("probe touched tmux: %q", c)
 		}
 	}
 	// A contract's probe can be re-run on demand and updates its check.
-	c, err := s.Events.CreateContract(context.Background(), ContractInput{Scope: ScopeAgent, ScopeRef: agentID, Kind: KindInvariant, Clause: json.RawMessage(`{"probe":{"port_listening":{"port":7860}}}`)}, "human:t")
+	c, err := s.Events.CreateContract(context.Background(), trajectory.ContractInput{Scope: trajectory.ScopeAgent, ScopeRef: agentID, Kind: trajectory.KindInvariant, Clause: json.RawMessage(`{"probe":{"port_listening":{"port":7860}}}`)}, "human:t")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,8 +58,8 @@ func TestProbesHTTPAndMCP(t *testing.T) {
 	if out["isError"] == true {
 		t.Fatalf("run_probe contract: %s", mustJSON(out))
 	}
-	checks, _ := s.Events.ListChecks(context.Background(), CheckQuery{ContractID: c.ID})
-	if len(checks) != 1 || checks[0].Result != ResultPass || checks[0].AgentID != agentID {
+	checks, _ := s.Events.ListChecks(context.Background(), trajectory.CheckQuery{ContractID: c.ID})
+	if len(checks) != 1 || checks[0].Result != trajectory.ResultPass || checks[0].AgentID != agentID {
 		t.Fatalf("contract probe check = %+v", checks)
 	}
 }

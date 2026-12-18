@@ -4,18 +4,19 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"loom/internal/trajectory"
 	"net/http"
 	"strings"
 )
 
 // HTTP and MCP interfaces of the stenographer.
 
-func (s *Server) stenoStatus(ctx context.Context) (StenoStatus, error) {
+func (s *Server) stenoStatus(ctx context.Context) (trajectory.StenoStatus, error) {
 	if s.Events == nil {
-		return StenoStatus{}, fmt.Errorf("the event log is disabled on this head")
+		return trajectory.StenoStatus{}, fmt.Errorf("the event log is disabled on this head")
 	}
 	if s.Steno == nil {
-		return stenoStatusBase(ctx, s.Events)
+		return trajectory.StenoStatusBase(ctx, s.Events)
 	}
 	return s.Steno.Status(ctx)
 }

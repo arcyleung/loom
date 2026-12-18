@@ -1,4 +1,4 @@
-package loom
+package trajectory
 
 import (
 	"bytes"
@@ -143,7 +143,7 @@ func TestParseClaudeGolden(t *testing.T) {
 		// Nothing secret or file content reached SQLite.
 		assertNotInDB(t, l, "sk-testabcdefghij", "abcdefghijklmnopqrstuvwxyz", "SECRET_FILE_CONTENT", "return {'ok': True}", "rm -rf /", "echo sidechain")
 		// Completing the partial last line starts the next turn.
-		runner.append("/home/u/transcript.jsonl", `iting"},"uuid":"u-301","timestamp":"2026-12-01T10:04:00.000Z","promptId":"p-004","sessionId":"s"}`+"\n")
+		runner.Append("/home/u/transcript.jsonl", `iting"},"uuid":"u-301","timestamp":"2026-12-01T10:04:00.000Z","promptId":"p-004","sessionId":"s"}`+"\n")
 		if err := ing.ScanSite(context.Background(), st); err != nil {
 			t.Fatal(err)
 		}

@@ -1,7 +1,8 @@
-package loom
+package trajectory_test
 
 import (
 	"context"
+	"loom/internal/trajectory"
 	"net/http"
 	"strings"
 	"testing"
@@ -11,8 +12,8 @@ func TestContractsHTTPAndMCP(t *testing.T) {
 	s, h := liveLayoutServer(t)
 	s.MCP.ReadOnly = false
 	ctx := context.Background()
-	ing, runner, st := checkerIngest(t, s.Events)
-	runner.append(checkerPath, claudeTurn(1, "/w/sdxl", "main", "deploy", "git push --force origin main"))
+	ing, runner, st := trajectory.CheckerIngest(t, s.Events)
+	runner.Append(trajectory.CheckerPath, trajectory.ClaudeTurn(1, "/w/sdxl", "main", "deploy", "git push --force origin main"))
 	if err := ing.ScanSite(ctx, st); err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +63,7 @@ func TestContractsHTTPAndMCP(t *testing.T) {
 	if res := callTool(t, h, "set_contract", map[string]any{"scope": "global", "kind": "invariant", "clause": map[string]any{"probe": map[string]any{"http_ok": "http://203.0.113.5/"}}}); res["isError"] != true {
 		t.Fatalf("non-loopback probe accepted: %s", mustJSON(res))
 	}
-	runner.append(checkerPath, claudeTurn(2, "/w/sdxl", "main", "again", "git push   --force"))
+	runner.Append(trajectory.CheckerPath, trajectory.ClaudeTurn(2, "/w/sdxl", "main", "again", "git push   --force"))
 	if err := ing.ScanSite(ctx, st); err != nil {
 		t.Fatal(err)
 	}

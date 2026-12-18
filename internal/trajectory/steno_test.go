@@ -1,4 +1,4 @@
-package loom
+package trajectory
 
 import (
 	"context"
@@ -19,7 +19,7 @@ import (
 
 const emptyContract = `{"inputs": [], "outputs": [], "preconditions": [], "postconditions": [], "invariants": [], "errors": []}`
 
-const testStenoKey = "sk-test-steno-key-0123456789abcdef"
+const TestStenoKey = "sk-test-steno-key-0123456789abcdef"
 
 // blindTurn renders a Claude Code turn whose results carry markers that must
 // never reach the stenographer: tool output, stdout, an exit code and the
@@ -54,24 +54,24 @@ type fakeLLM struct {
 	usage  int64
 	reply  func(p stenoPayload) string // nil: default reply
 	status int
-	srv    *httptest.Server
+	Srv    *httptest.Server
 }
 
-func newFakeLLM(t *testing.T) *fakeLLM {
+func NewFakeLLM(t *testing.T) *fakeLLM {
 	f := &fakeLLM{usage: 1500}
-	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	f.Srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		f.mu.Lock()
 		f.bodies = append(f.bodies, string(body))
 		status, usage, replyFn := f.status, f.usage, f.reply
 		f.mu.Unlock()
-		if r.URL.Path != "/v1/chat/completions" || r.Header.Get("Authorization") != "Bearer "+testStenoKey {
+		if r.URL.Path != "/v1/chat/completions" || r.Header.Get("Authorization") != "Bearer "+TestStenoKey {
 			http.Error(w, "bad path or auth", http.StatusUnauthorized)
 			return
 		}
 		if status != 0 {
 			w.WriteHeader(status)
-			_, _ = fmt.Fprintf(w, `{"error":"upstream said Authorization: Bearer %s is over quota"}`, testStenoKey)
+			_, _ = fmt.Fprintf(w, `{"error":"upstream said Authorization: Bearer %s is over quota"}`, TestStenoKey)
 			return
 		}
 		var req struct {
@@ -92,7 +92,7 @@ func newFakeLLM(t *testing.T) *fakeLLM {
 			"usage":   map[string]any{"prompt_tokens": usage - 100, "completion_tokens": 100, "total_tokens": usage},
 		})
 	}))
-	t.Cleanup(f.srv.Close)
+	t.Cleanup(f.Srv.Close)
 	return f
 }
 
@@ -157,15 +157,15 @@ type stenoFixture struct {
 
 func newStenoFixture(t *testing.T, opts StenoOptions) *stenoFixture {
 	t.Helper()
-	f := &stenoFixture{l: openTestLog(t), llm: newFakeLLM(t), agent: fleet.SessionNodeID("bmc-40003", testSock, "0")}
-	f.ing, f.runner, f.st = checkerIngest(t, f.l)
+	f := &stenoFixture{l: openTestLog(t), llm: NewFakeLLM(t), agent: fleet.SessionNodeID("bmc-40003", testSock, "0")}
+	f.ing, f.runner, f.st = CheckerIngest(t, f.l)
 	if opts.Backend == "" {
 		opts.Backend = "chat"
 	}
 	if opts.Host == "" {
-		opts.Host = f.llm.srv.URL + "/v1"
+		opts.Host = f.llm.Srv.URL + "/v1"
 	}
-	opts.Key, opts.Model, opts.Spool = testStenoKey, "test-model", f.ing.Spool()
+	opts.Key, opts.Model, opts.Spool = TestStenoKey, "test-model", f.ing.Spool()
 	s, err := NewStenographer(f.l, opts)
 	if err != nil {
 		t.Fatal(err)
@@ -176,7 +176,7 @@ func newStenoFixture(t *testing.T, opts StenoOptions) *stenoFixture {
 
 func (f *stenoFixture) scan(t *testing.T, s string) {
 	t.Helper()
-	f.runner.append(checkerPath, s)
+	f.runner.Append(CheckerPath, s)
 	if err := f.ing.ScanSite(context.Background(), f.st); err != nil {
 		t.Fatal(err)
 	}
@@ -200,7 +200,7 @@ func TestStenoBlindRequestAndCommit(t *testing.T) {
 	body := reqs[0]
 	// Blind to outcomes: no tool output, stdout, exit code, error text or
 	// final message; the inputs are there.
-	for _, bad := range []string{"TOOL_OUTPUT_MARKER", "STDOUT_MARKER", "EXIT_MARKER", "Exit code", "exit_code", "is_error", "FINAL_MESSAGE_MARKER", `"ok"`, "error_clip", testStenoKey} {
+	for _, bad := range []string{"TOOL_OUTPUT_MARKER", "STDOUT_MARKER", "EXIT_MARKER", "Exit code", "exit_code", "is_error", "FINAL_MESSAGE_MARKER", `"ok"`, "error_clip", TestStenoKey} {
 		if strings.Contains(body, bad) {
 			t.Errorf("request leaks %q", bad)
 		}
@@ -337,7 +337,7 @@ func TestStenoSchemaViolationsRejected(t *testing.T) {
 	}
 	st, _ := f.steno.Status(ctx)
 	all := mustJSON(st)
-	if strings.Contains(all, testStenoKey) || !strings.Contains(all, "HTTP 429") || strings.Contains(all, f.llm.srv.URL) {
+	if strings.Contains(all, TestStenoKey) || !strings.Contains(all, "HTTP 429") || strings.Contains(all, f.llm.Srv.URL) {
 		t.Fatalf("status errors = %s", all)
 	}
 }
@@ -600,11 +600,11 @@ func TestSpoolDiscardAndCap(t *testing.T) {
 
 	// The cap drops the oldest parsed bytes at a line boundary.
 	l := openTestLog(t)
-	ing, runner, st := checkerIngest(t, l)
+	ing, runner, st := CheckerIngest(t, l)
 	ing.rawMax = 1500
 	ctx := context.Background()
 	for i := 1; i <= 3; i++ {
-		runner.append(checkerPath, blindTurn(i, "task", "make"))
+		runner.Append(CheckerPath, blindTurn(i, "task", "make"))
 		if err := ing.ScanSite(ctx, st); err != nil {
 			t.Fatal(err)
 		}
@@ -697,7 +697,7 @@ printf 'codex output\ntokens used\n12,345\n'
 	if last := args[len(args)-1]; !strings.Contains(last, "Loom's stenographer") || !strings.Contains(last, turnID) {
 		t.Errorf("prompt argument = %.80q", last)
 	}
-	if strings.Contains(joined, testStenoKey) || strings.Contains(joined, "openai_base_url") {
+	if strings.Contains(joined, TestStenoKey) || strings.Contains(joined, "openai_base_url") {
 		t.Error("key or built-in provider on the command line")
 	}
 	env, _ := os.ReadFile(filepath.Join(dir, "env"))
@@ -710,7 +710,7 @@ printf 'codex output\ntokens used\n12,345\n'
 			t.Errorf("codex inherited %s", kv)
 		}
 	}
-	if !strings.Contains(string(env), "LOOM_STENOGRAPHER_KEY="+testStenoKey) {
+	if !strings.Contains(string(env), "LOOM_STENOGRAPHER_KEY="+TestStenoKey) {
 		t.Error("key not passed through the environment")
 	}
 	userHome, _ := os.UserHomeDir()
@@ -762,8 +762,8 @@ func TestStenoEnvFromGetenv(t *testing.T) {
 func TestDbCKindsForHumanContracts(t *testing.T) {
 	l := openTestLog(t)
 	ctx := context.Background()
-	ing, runner, st := checkerIngest(t, l)
-	runner.append(checkerPath, claudeTurn(1, "/w/sdxl", "main", "build", "make"))
+	ing, runner, st := CheckerIngest(t, l)
+	runner.Append(CheckerPath, ClaudeTurn(1, "/w/sdxl", "main", "build", "make"))
 	if err := ing.ScanSite(ctx, st); err != nil {
 		t.Fatal(err)
 	}
@@ -832,7 +832,7 @@ func settingsFixture(t *testing.T, f *stenoFixture) *settings.SettingsStore {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := patchJSON(t, st, fmt.Sprintf(`{"stenographer":{"host":%q,"key":%q,"model":"test-model"}}`, f.llm.srv.URL+"/v1", testStenoKey)); err != nil {
+	if _, err := patchJSON(t, st, fmt.Sprintf(`{"stenographer":{"host":%q,"key":%q,"model":"test-model"}}`, f.llm.Srv.URL+"/v1", TestStenoKey)); err != nil {
 		t.Fatal(err)
 	}
 	f.steno.Reconfigure(st.StenoConfig())
@@ -905,8 +905,8 @@ func TestStenoReconfigureNextPass(t *testing.T) {
 		t.Fatalf("first: %+v %v", b, err)
 	}
 	// New host and model: the next request goes to the new endpoint.
-	llm2 := newFakeLLM(t)
-	if _, err := patchJSON(t, st, fmt.Sprintf(`{"stenographer":{"host":%q,"model":"model-2","daily_tokens":50000}}`, llm2.srv.URL+"/v1")); err != nil {
+	llm2 := NewFakeLLM(t)
+	if _, err := patchJSON(t, st, fmt.Sprintf(`{"stenographer":{"host":%q,"model":"model-2","daily_tokens":50000}}`, llm2.Srv.URL+"/v1")); err != nil {
 		t.Fatal(err)
 	}
 	_, jobs, err := f.steno.TranscribeNow(ctx, f.agent, 1)
