@@ -1,4 +1,4 @@
-package loom
+package fleet
 
 import (
 	"context"
@@ -50,11 +50,11 @@ type Forward struct {
 type Manager struct {
 	mu           sync.RWMutex
 	cfg          Config
-	runner       CommandRunner
+	Runner       CommandRunner
 	runtimeDir   string
-	scanInterval time.Duration
-	disableFwd   bool
-	states       map[string]*SiteState
+	ScanInterval time.Duration
+	DisableFwd   bool
+	States       map[string]*SiteState
 	forwards     map[string]*Forward
 	activityBusy map[string]bool
 	onEvents     func([]event.Event)
@@ -86,9 +86,9 @@ func NewManager(cfg Config, opts ManagerOptions) (*Manager, error) {
 	if interval <= 0 {
 		interval = 10 * time.Second
 	}
-	m := &Manager{cfg: cfg, runner: runner, runtimeDir: runtimeDir, scanInterval: interval, disableFwd: opts.DisableFwd, states: make(map[string]*SiteState), forwards: make(map[string]*Forward), activityBusy: make(map[string]bool), onEvents: opts.OnEvents}
+	m := &Manager{cfg: cfg, Runner: runner, runtimeDir: runtimeDir, ScanInterval: interval, DisableFwd: opts.DisableFwd, States: make(map[string]*SiteState), forwards: make(map[string]*Forward), activityBusy: make(map[string]bool), onEvents: opts.OnEvents}
 	for _, site := range cfg.Sites {
-		m.states[site.ID] = &SiteState{Site: site, Status: "disconnected"}
+		m.States[site.ID] = &SiteState{Site: site, Status: "disconnected"}
 	}
 	return m, nil
 }
@@ -99,7 +99,7 @@ func (m *Manager) Start(parent context.Context) {
 	m.wg.Add(1)
 	go func() {
 		defer m.wg.Done()
-		t := time.NewTicker(m.scanInterval)
+		t := time.NewTicker(m.ScanInterval)
 		defer t.Stop()
 		for {
 			select {
@@ -153,7 +153,7 @@ func (m *Manager) RefreshAll(ctx context.Context) {
 
 func (m *Manager) RefreshSite(ctx context.Context, siteID string) error {
 	m.mu.Lock()
-	state, ok := m.states[siteID]
+	state, ok := m.States[siteID]
 	if !ok {
 		m.mu.Unlock()
 		return fmt.Errorf("unknown site %q", siteID)
@@ -165,7 +165,7 @@ func (m *Manager) RefreshSite(ctx context.Context, siteID string) error {
 	}
 	site := state.Site
 	m.mu.Unlock()
-	d, err := Discover(ctx, m.runner, site)
+	d, err := Discover(ctx, m.Runner, site)
 	m.mu.Lock()
 	prevStatus, prevPanes, scanned := state.Status, state.Discovery.Panes, !state.LastScan.IsZero()
 	if err != nil {
@@ -177,13 +177,13 @@ func (m *Manager) RefreshSite(ctx context.Context, siteID string) error {
 		state.Error = ""
 		state.LastScan = time.Now().UTC()
 		state.Discovery = d
-		if !m.disableFwd {
+		if !m.DisableFwd {
 			m.reconcileForwardsLocked(state)
 		}
 	}
 	var events []event.Event
 	if m.onEvents != nil {
-		events = discoveryEvents(site, prevStatus, state.Status, state.Error, prevPanes, d.Panes, scanned, err == nil)
+		events = DiscoveryEvents(site, prevStatus, state.Status, state.Error, prevPanes, d.Panes, scanned, err == nil)
 	}
 	m.mu.Unlock()
 	m.emit(events)
@@ -196,10 +196,10 @@ func (m *Manager) emit(events []event.Event) {
 	}
 }
 
-// discoveryEvents diffs two discoveries of one site. scanned reports whether
+// DiscoveryEvents diffs two discoveries of one site. scanned reports whether
 // the site had a successful scan before (in this head process); sessions found
 // on the first scan are recorded with attrs.at_head_startup.
-func discoveryEvents(site Site, prevStatus, status, errText string, prev, next []Pane, scanned, ok bool) []event.Event {
+func DiscoveryEvents(site Site, prevStatus, status, errText string, prev, next []Pane, scanned, ok bool) []event.Event {
 	var events []event.Event
 	if status != prevStatus && (status == "healthy" || status == "error") {
 		e := event.Event{SiteID: site.ID, Kind: event.EventSiteStatus, Source: "discovery", Text: status}
@@ -217,7 +217,7 @@ func discoveryEvents(site Site, prevStatus, status, errText string, prev, next [
 	for _, p := range prev {
 		if p.Agent != "" {
 			prevPanes[paneKey{p.Socket, p.PaneID}] = p
-			prevSessions[sessionNodeID(site.ID, p.Socket, p.SessionName)] = true
+			prevSessions[SessionNodeID(site.ID, p.Socket, p.SessionName)] = true
 		}
 	}
 	nextSessions := map[string]bool{}
@@ -225,7 +225,7 @@ func discoveryEvents(site Site, prevStatus, status, errText string, prev, next [
 		if p.Agent == "" {
 			continue
 		}
-		agentID := sessionNodeID(site.ID, p.Socket, p.SessionName)
+		agentID := SessionNodeID(site.ID, p.Socket, p.SessionName)
 		base := event.Event{SiteID: site.ID, AgentID: agentID, PaneID: p.PaneID, Source: "discovery"}
 		if !nextSessions[agentID] && !prevSessions[agentID] {
 			e := base
@@ -257,7 +257,7 @@ func discoveryEvents(site Site, prevStatus, status, errText string, prev, next [
 		if p.Agent == "" {
 			continue
 		}
-		agentID := sessionNodeID(site.ID, p.Socket, p.SessionName)
+		agentID := SessionNodeID(site.ID, p.Socket, p.SessionName)
 		if !nextSessions[agentID] && !ended[agentID] {
 			ended[agentID] = true
 			events = append(events, event.Event{SiteID: site.ID, AgentID: agentID, PaneID: p.PaneID, Kind: event.EventSessionEnd, Source: "discovery", Text: p.SessionName + " · " + p.Agent})
@@ -269,8 +269,8 @@ func discoveryEvents(site Site, prevStatus, status, errText string, prev, next [
 func (m *Manager) Snapshot() []SiteState {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	result := make([]SiteState, 0, len(m.states))
-	for _, state := range m.states {
+	result := make([]SiteState, 0, len(m.States))
+	for _, state := range m.States {
 		copyState := *state
 		copyState.Discovery.Sockets = append([]string(nil), state.Discovery.Sockets...)
 		copyState.Discovery.Panes = append([]Pane(nil), state.Discovery.Panes...)
@@ -289,12 +289,12 @@ func (m *Manager) Snapshot() []SiteState {
 	return result
 }
 
-func socketID(siteID, socket string) string {
+func SocketID(siteID, socket string) string {
 	h := sha256.Sum256([]byte(siteID + "\x00" + socket))
 	return hex.EncodeToString(h[:])[:16]
 }
 
-func targetID(siteID, socket, session string) string {
+func TargetID(siteID, socket, session string) string {
 	h := sha256.Sum256([]byte(siteID + "\x00" + socket + "\x00" + session))
 	return hex.EncodeToString(h[:])[:20]
 }
@@ -310,16 +310,16 @@ func (m *Manager) LookupTarget(siteID, socketRef, sessionRef string) (Site, stri
 func (m *Manager) LookupTargetPane(siteID, socketRef, sessionRef, paneRef string) (Site, string, string, string, string, bool) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	state, ok := m.states[siteID]
+	state, ok := m.States[siteID]
 	if !ok {
 		return Site{}, "", "", "", "", false
 	}
 	for _, socket := range state.Discovery.Sockets {
-		if socketID(siteID, socket) != socketRef {
+		if SocketID(siteID, socket) != socketRef {
 			continue
 		}
 		for _, pane := range state.Discovery.Panes {
-			if pane.Socket != socket || (pane.SessionID != sessionRef && targetID(siteID, socket, pane.SessionID) != sessionRef) || pane.Agent == "" {
+			if pane.Socket != socket || (pane.SessionID != sessionRef && TargetID(siteID, socket, pane.SessionID) != sessionRef) || pane.Agent == "" {
 				continue
 			}
 			if paneRef != "" && pane.PaneID != paneRef {
@@ -336,10 +336,10 @@ func (m *Manager) LookupTargetPane(siteID, socketRef, sessionRef, paneRef string
 }
 
 func (m *Manager) localSocket(siteID, remote string) string {
-	return filepath.Join(m.runtimeDir, siteID+"-"+socketID(siteID, remote)+".sock")
+	return filepath.Join(m.runtimeDir, siteID+"-"+SocketID(siteID, remote)+".sock")
 }
 
-func (m *Manager) localForward(siteID, remote string) (string, bool) {
+func (m *Manager) LocalForward(siteID, remote string) (string, bool) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	f, ok := m.forwards[siteID+"\x00"+remote]
@@ -450,7 +450,7 @@ func (m *Manager) Spawn(ctx context.Context, siteID string, req SpawnRequest) er
 		}
 	}
 	m.mu.RLock()
-	state, ok := m.states[siteID]
+	state, ok := m.States[siteID]
 	if !ok {
 		m.mu.RUnlock()
 		return fmt.Errorf("unknown site")
@@ -466,17 +466,17 @@ func (m *Manager) Spawn(ctx context.Context, siteID string, req SpawnRequest) er
 	// tmux treats the first argument after -s as the command.  Do not insert
 	// a conventional `--` separator here: older tmux releases accept it as a
 	// command name and silently leave no usable session behind.
-	parts := []string{"tmux", "new-session", "-d", "-s", shellQuote(req.AgentID)}
+	parts := []string{"tmux", "new-session", "-d", "-s", ShellQuote(req.AgentID)}
 	command := make([]string, len(req.Command))
 	for i, arg := range req.Command {
 		if strings.ContainsAny(arg, "\x00\r\n") || arg == "" {
 			return fmt.Errorf("invalid command argument")
 		}
-		command[i] = shellQuote(arg)
+		command[i] = ShellQuote(arg)
 	}
 	remote := strings.Join(parts, " ") + " " + strings.Join(command, " ")
 	if req.CWD != "" {
-		remote = "cd " + shellQuote(req.CWD) + " && " + remote
+		remote = "cd " + ShellQuote(req.CWD) + " && " + remote
 	}
 	if len(req.Env) > 0 {
 		keys := make([]string, 0, len(req.Env))
@@ -486,11 +486,11 @@ func (m *Manager) Spawn(ctx context.Context, siteID string, req SpawnRequest) er
 		sort.Strings(keys)
 		prefix := make([]string, 0, len(keys))
 		for _, key := range keys {
-			prefix = append(prefix, "export "+key+"="+shellQuote(req.Env[key]))
+			prefix = append(prefix, "export "+key+"="+ShellQuote(req.Env[key]))
 		}
 		remote = strings.Join(prefix, "; ") + "; " + remote
 	}
-	if _, err := m.runner.Run(ctx, site, remote); err != nil {
+	if _, err := m.Runner.Run(ctx, site, remote); err != nil {
 		return err
 	}
 	return m.RefreshSite(ctx, siteID)
@@ -505,7 +505,7 @@ func allowedAgent(command string) bool {
 	}
 }
 
-func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'" }
+func ShellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'" }
 
 // TagRequest assigns a reminder tag and color to an agent pane.
 type TagRequest struct {
@@ -515,7 +515,7 @@ type TagRequest struct {
 	Color    string `json:"color"`
 }
 
-const maxTagLength = 64
+const MaxTagLength = 64
 
 const restoreTitleHook = "select-pane -T '#{@loom_tag}'"
 
@@ -537,8 +537,8 @@ func validColorOrEmpty(color string) string {
 // that emit terminal-title escapes do not overwrite it.
 func (m *Manager) SetPaneTag(ctx context.Context, siteID string, req TagRequest) error {
 	req.Tag = strings.TrimSpace(req.Tag)
-	if len([]rune(req.Tag)) > maxTagLength {
-		return fmt.Errorf("tag must be at most %d characters", maxTagLength)
+	if len([]rune(req.Tag)) > MaxTagLength {
+		return fmt.Errorf("tag must be at most %d characters", MaxTagLength)
 	}
 	if strings.IndexFunc(req.Tag, func(r rune) bool { return r < 0x20 || r == 0x7f }) >= 0 {
 		return fmt.Errorf("tag must not contain control characters")
@@ -550,14 +550,14 @@ func (m *Manager) SetPaneTag(ctx context.Context, siteID string, req TagRequest)
 		return fmt.Errorf("invalid pane_id")
 	}
 	m.mu.RLock()
-	state, ok := m.states[siteID]
+	state, ok := m.States[siteID]
 	if !ok {
 		m.mu.RUnlock()
 		return fmt.Errorf("unknown site")
 	}
 	socket := ""
 	for _, pane := range state.Discovery.Panes {
-		if pane.PaneID == req.PaneID && pane.Agent != "" && socketID(siteID, pane.Socket) == req.SocketID {
+		if pane.PaneID == req.PaneID && pane.Agent != "" && SocketID(siteID, pane.Socket) == req.SocketID {
 			socket = pane.Socket
 			break
 		}
@@ -567,30 +567,35 @@ func (m *Manager) SetPaneTag(ctx context.Context, siteID string, req TagRequest)
 	if socket == "" {
 		return fmt.Errorf("unknown pane")
 	}
-	tmux := "tmux -S " + shellQuote(socket) + " "
-	target := " -t " + shellQuote(req.PaneID) + " "
+	tmux := "tmux -S " + ShellQuote(socket) + " "
+	target := " -t " + ShellQuote(req.PaneID) + " "
 	option := func(name, value string) string {
 		if value == "" {
 			return tmux + "set-option -p -u" + target + name
 		}
-		return tmux + "set-option -p" + target + name + " " + shellQuote(value)
+		return tmux + "set-option -p" + target + name + " " + ShellQuote(value)
 	}
 	cmds := []string{
 		option("@loom_tag", req.Tag),
 		option("@loom_color", strings.ToLower(req.Color)),
 		// select-pane -T expands formats; double '#' so tags such as "#(cmd)"
 		// stay literal text instead of running a shell command.
-		tmux + "select-pane" + target + "-T " + shellQuote(strings.ReplaceAll(req.Tag, "#", "##")),
+		tmux + "select-pane" + target + "-T " + ShellQuote(strings.ReplaceAll(req.Tag, "#", "##")),
 	}
 	if req.Tag != "" {
 		// #{@loom_tag} is expanded once, at hook time, without re-expanding the
 		// tag text. Re-setting an unchanged title does not fire the hook again.
-		cmds = append(cmds, tmux+"set-hook -p"+target+"pane-title-changed "+shellQuote(restoreTitleHook))
+		cmds = append(cmds, tmux+"set-hook -p"+target+"pane-title-changed "+ShellQuote(restoreTitleHook))
 	} else {
 		cmds = append(cmds, tmux+"set-hook -p -u"+target+"pane-title-changed")
 	}
-	if _, err := m.runner.Run(ctx, site, strings.Join(cmds, " && ")); err != nil {
+	if _, err := m.Runner.Run(ctx, site, strings.Join(cmds, " && ")); err != nil {
 		return err
 	}
 	return m.RefreshSite(ctx, siteID)
+}
+
+func SessionNodeID(siteID, socket, session string) string {
+	h := sha256.Sum256([]byte(siteID + "\x00" + socket + "\x00" + session))
+	return "agent-" + hex.EncodeToString(h[:])[:16]
 }

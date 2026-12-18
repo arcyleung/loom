@@ -2,6 +2,7 @@ package loom
 
 import (
 	"context"
+	"loom/internal/fleet"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,12 +12,12 @@ import (
 )
 
 func TestBuildSiteViewShowsOnlyAgentPanes(t *testing.T) {
-	state := SiteState{
-		Site:   Site{ID: "node-a", Name: "7.156.133.55", Host: "7.156.133.55"},
+	state := fleet.SiteState{
+		Site:   fleet.Site{ID: "node-a", Name: "7.156.133.55", Host: "7.156.133.55"},
 		Status: "healthy",
-		Discovery: Discovery{
+		Discovery: fleet.Discovery{
 			Sockets: []string{"/tmp/tmux-0/default"},
-			Panes: []Pane{
+			Panes: []fleet.Pane{
 				{Socket: "/tmp/tmux-0/default", SessionID: "$1", SessionName: "review", WindowID: "@1", PaneID: "%1", CurrentCommand: "claude", Agent: "claude"},
 				{Socket: "/tmp/tmux-0/default", SessionID: "$1", SessionName: "review", WindowID: "@1", PaneID: "%2", CurrentCommand: "bash"},
 				{Socket: "/tmp/tmux-0/default", SessionID: "$2", SessionName: "shell", WindowID: "@2", PaneID: "%3", CurrentCommand: "bash"},
@@ -37,19 +38,19 @@ func TestBuildSiteViewShowsOnlyAgentPanes(t *testing.T) {
 }
 
 func TestLookupTargetPaneSelectsRecognizedAgent(t *testing.T) {
-	m := &Manager{states: map[string]*SiteState{
+	m := &fleet.Manager{States: map[string]*fleet.SiteState{
 		"node-a": {
-			Site: Site{ID: "node-a", Host: "7.156.133.55", User: "root"},
-			Discovery: Discovery{
+			Site: fleet.Site{ID: "node-a", Host: "7.156.133.55", User: "root"},
+			Discovery: fleet.Discovery{
 				Sockets: []string{"/tmp/tmux-0/default"},
-				Panes: []Pane{
+				Panes: []fleet.Pane{
 					{Socket: "/tmp/tmux-0/default", SessionID: "$1", SessionName: "review", WindowID: "@1", PaneID: "%1", Agent: "claude"},
 					{Socket: "/tmp/tmux-0/default", SessionID: "$1", SessionName: "review", WindowID: "@1", PaneID: "%2"},
 				},
 			},
 		},
 	}}
-	socketRef := socketID("node-a", "/tmp/tmux-0/default")
+	socketRef := fleet.SocketID("node-a", "/tmp/tmux-0/default")
 	site, socket, session, target, pane, ok := m.LookupTargetPane("node-a", socketRef, "$1", "")
 	if !ok || site.ID != "node-a" || socket == "" || session != "review" || target != "review:@1.%1" || pane != "%1" {
 		t.Fatalf("unexpected target: site=%#v socket=%q session=%q target=%q pane=%q ok=%v", site, socket, session, target, pane, ok)
@@ -61,18 +62,18 @@ func TestLookupTargetPaneSelectsRecognizedAgent(t *testing.T) {
 
 type recordingRunner struct{ commands []string }
 
-func (r *recordingRunner) Run(_ context.Context, _ Site, cmd string) ([]byte, error) {
+func (r *recordingRunner) Run(_ context.Context, _ fleet.Site, cmd string) ([]byte, error) {
 	r.commands = append(r.commands, cmd)
 	return nil, nil
 }
 
-func taggedManager(runner CommandRunner) *Manager {
-	return &Manager{runner: runner, disableFwd: true, states: map[string]*SiteState{
+func taggedManager(runner fleet.CommandRunner) *fleet.Manager {
+	return &fleet.Manager{Runner: runner, DisableFwd: true, States: map[string]*fleet.SiteState{
 		"node-a": {
-			Site: Site{ID: "node-a", Host: "h", User: "root"},
-			Discovery: Discovery{
+			Site: fleet.Site{ID: "node-a", Host: "h", User: "root"},
+			Discovery: fleet.Discovery{
 				Sockets: []string{"/tmp/tmux-0/default"},
-				Panes: []Pane{
+				Panes: []fleet.Pane{
 					{Socket: "/tmp/tmux-0/default", SessionID: "$1", SessionName: "review", WindowID: "@1", PaneID: "%1", Agent: "claude"},
 					{Socket: "/tmp/tmux-0/default", SessionID: "$1", SessionName: "review", WindowID: "@1", PaneID: "%2"},
 				},
@@ -84,12 +85,12 @@ func taggedManager(runner CommandRunner) *Manager {
 func TestSetPaneTagSyncsTmuxTitle(t *testing.T) {
 	runner := &recordingRunner{}
 	m := taggedManager(runner)
-	socketRef := socketID("node-a", "/tmp/tmux-0/default")
-	if err := m.SetPaneTag(context.Background(), "node-a", TagRequest{SocketID: socketRef, PaneID: "%1", Tag: " fix 'auth' ", Color: "#22C55E"}); err != nil {
+	socketRef := fleet.SocketID("node-a", "/tmp/tmux-0/default")
+	if err := m.SetPaneTag(context.Background(), "node-a", fleet.TagRequest{SocketID: socketRef, PaneID: "%1", Tag: " fix 'auth' ", Color: "#22C55E"}); err != nil {
 		t.Fatal(err)
 	}
 	cmd := runner.commands[0]
-	quoted := shellQuote("fix 'auth'")
+	quoted := fleet.ShellQuote("fix 'auth'")
 	for _, want := range []string{
 		"set-option -p -t '%1' @loom_tag " + quoted,
 		"set-option -p -t '%1' @loom_color '#22c55e'",
@@ -103,7 +104,7 @@ func TestSetPaneTagSyncsTmuxTitle(t *testing.T) {
 
 	runner.commands = nil
 	m = taggedManager(runner) // the refresh above replaced discovery with the fake runner's empty output
-	if err := m.SetPaneTag(context.Background(), "node-a", TagRequest{SocketID: socketRef, PaneID: "%1"}); err != nil {
+	if err := m.SetPaneTag(context.Background(), "node-a", fleet.TagRequest{SocketID: socketRef, PaneID: "%1"}); err != nil {
 		t.Fatal(err)
 	}
 	if cmd := runner.commands[0]; !strings.Contains(cmd, "set-option -p -u -t '%1' @loom_tag") || !strings.Contains(cmd, "select-pane -t '%1' -T ''") || !strings.Contains(cmd, "set-hook -p -u -t '%1' pane-title-changed") {
@@ -113,25 +114,19 @@ func TestSetPaneTagSyncsTmuxTitle(t *testing.T) {
 
 func TestSetPaneTagRejectsBadInput(t *testing.T) {
 	m := taggedManager(&recordingRunner{})
-	socketRef := socketID("node-a", "/tmp/tmux-0/default")
-	for name, req := range map[string]TagRequest{
+	socketRef := fleet.SocketID("node-a", "/tmp/tmux-0/default")
+	for name, req := range map[string]fleet.TagRequest{
 		"non-agent pane": {SocketID: socketRef, PaneID: "%2", Tag: "x"},
 		"bad pane id":    {SocketID: socketRef, PaneID: "%1; rm", Tag: "x"},
 		"bad color":      {SocketID: socketRef, PaneID: "%1", Color: "red"},
 		"control char":   {SocketID: socketRef, PaneID: "%1", Tag: "a\nb"},
-		"too long":       {SocketID: socketRef, PaneID: "%1", Tag: strings.Repeat("x", maxTagLength+1)},
+		"too long":       {SocketID: socketRef, PaneID: "%1", Tag: strings.Repeat("x", fleet.MaxTagLength+1)},
 		"wrong socket":   {SocketID: "nope", PaneID: "%1", Tag: "x"},
 	} {
 		if err := m.SetPaneTag(context.Background(), "node-a", req); err == nil {
 			t.Errorf("%s: expected error", name)
 		}
 	}
-}
-
-type localShellRunner struct{}
-
-func (localShellRunner) Run(ctx context.Context, _ Site, cmd string) ([]byte, error) {
-	return exec.CommandContext(ctx, "sh", "-c", cmd).Output()
 }
 
 // TestSetPaneTagAgainstRealTmux runs the generated commands against a
@@ -158,18 +153,18 @@ func TestSetPaneTagAgainstRealTmux(t *testing.T) {
 	tmux("new-session", "-d", "sleep", "60")
 	t.Cleanup(func() { _ = exec.Command("tmux", "-S", sock, "kill-server").Run() })
 	paneID := tmux("display", "-p", "-t", "%0", "#{pane_id}")
-	m := &Manager{runner: localShellRunner{}, disableFwd: true, states: map[string]*SiteState{
-		"local": {Site: Site{ID: "local"}, Discovery: Discovery{Sockets: []string{sock}, Panes: []Pane{{Socket: sock, PaneID: paneID, Agent: "claude"}}}},
+	m := &fleet.Manager{Runner: localShellRunner{}, DisableFwd: true, States: map[string]*fleet.SiteState{
+		"local": {Site: fleet.Site{ID: "local"}, Discovery: fleet.Discovery{Sockets: []string{sock}, Panes: []fleet.Pane{{Socket: sock, PaneID: paneID, Agent: "claude"}}}},
 	}}
 	tag := "fix 'auth' | #2 #(touch " + marker + ") #{pane_id}"
-	var d Discovery
-	if err := m.SetPaneTag(context.Background(), "local", TagRequest{SocketID: socketID("local", sock), PaneID: paneID, Tag: tag, Color: "#22c55e"}); err != nil {
+	var d fleet.Discovery
+	if err := m.SetPaneTag(context.Background(), "local", fleet.TagRequest{SocketID: fleet.SocketID("local", sock), PaneID: paneID, Tag: tag, Color: "#22c55e"}); err != nil {
 		t.Fatal(err)
 	}
 	if got := tmux("display", "-p", "-t", paneID, "#{pane_title}"); got != tag {
 		t.Fatalf("pane title = %q, want %q", got, tag)
 	}
-	d, err = parseDiscovery("SOCKET\t" + sock + "\n" + tmux("list-panes", "-a", "-F", "PANE|#{session_id}|#{session_name}|#{window_id}|#{window_name}|#{pane_id}|#{pane_pid}|#{pane_current_command}|#{@loom_color}|#{@loom_tag}"))
+	d, err = fleet.ParseDiscovery("SOCKET\t" + sock + "\n" + tmux("list-panes", "-a", "-F", "PANE|#{session_id}|#{session_name}|#{window_id}|#{window_name}|#{pane_id}|#{pane_pid}|#{pane_current_command}|#{@loom_color}|#{@loom_tag}"))
 	if err != nil || len(d.Panes) != 1 || d.Panes[0].Tag != tag || d.Panes[0].Color != "#22c55e" {
 		t.Fatalf("discovery round-trip failed: %v %#v", err, d.Panes)
 	}
@@ -191,8 +186,8 @@ func TestSetPaneTagAgainstRealTmux(t *testing.T) {
 		t.Fatal("tag text was executed as a tmux #() command")
 	}
 	// The refresh after SetPaneTag scans the default socket dirs, not ours.
-	m.states["local"].Discovery = Discovery{Sockets: []string{sock}, Panes: []Pane{{Socket: sock, PaneID: paneID, Agent: "claude"}}}
-	if err := m.SetPaneTag(context.Background(), "local", TagRequest{SocketID: socketID("local", sock), PaneID: paneID}); err != nil {
+	m.States["local"].Discovery = fleet.Discovery{Sockets: []string{sock}, Panes: []fleet.Pane{{Socket: sock, PaneID: paneID, Agent: "claude"}}}
+	if err := m.SetPaneTag(context.Background(), "local", fleet.TagRequest{SocketID: fleet.SocketID("local", sock), PaneID: paneID}); err != nil {
 		t.Fatal(err)
 	}
 	if got := tmux("display", "-p", "-t", paneID, "[#{@loom_tag}][#{@loom_color}][#{pane_title}]"); got != "[][][]" {
@@ -219,4 +214,10 @@ func TestNewestTerminalClientTakesControl(t *testing.T) {
 	if _, ok := s.Active["k"]; ok {
 		t.Fatal("writer not released")
 	}
+}
+
+type localShellRunner struct{}
+
+func (localShellRunner) Run(ctx context.Context, _ fleet.Site, cmd string) ([]byte, error) {
+	return exec.CommandContext(ctx, "sh", "-c", cmd).Output()
 }

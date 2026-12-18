@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"loom/internal/fleet"
 	"loom/internal/settings"
 	"net/http"
 	"net/http/httptest"
@@ -148,7 +149,7 @@ type stenoFixture struct {
 	l      *EventLog
 	ing    *Ingestor
 	runner *fakeIngestRunner
-	st     SiteState
+	st     fleet.SiteState
 	llm    *fakeLLM
 	steno  *Stenographer
 	agent  string
@@ -156,7 +157,7 @@ type stenoFixture struct {
 
 func newStenoFixture(t *testing.T, opts StenoOptions) *stenoFixture {
 	t.Helper()
-	f := &stenoFixture{l: openTestLog(t), llm: newFakeLLM(t), agent: sessionNodeID("bmc-40003", testSock, "0")}
+	f := &stenoFixture{l: openTestLog(t), llm: newFakeLLM(t), agent: fleet.SessionNodeID("bmc-40003", testSock, "0")}
 	f.ing, f.runner, f.st = checkerIngest(t, f.l)
 	if opts.Backend == "" {
 		opts.Backend = "chat"

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"loom/internal/event"
+	"loom/internal/fleet"
 	"loom/internal/redact"
 	"sort"
 	"strings"
@@ -130,12 +131,12 @@ func userNotes(data map[string]any, nodeID string) []string {
 }
 
 type agentSummary struct {
-	AgentPane
+	fleet.AgentPane
 	Notes       []string     `json:"notes,omitempty"`
 	LastMessage *event.Event `json:"last_message,omitempty"`
 }
 
-func (s *Server) summarizeAgents(ctx context.Context, agents []AgentPane) []agentSummary {
+func (s *Server) summarizeAgents(ctx context.Context, agents []fleet.AgentPane) []agentSummary {
 	data := s.Notes.Get().Data
 	out := make([]agentSummary, 0, len(agents))
 	for _, a := range agents {
@@ -276,7 +277,7 @@ func (s *Server) toolFindAgents(ctx context.Context, _ *mcpCall, args json.RawMe
 				fields["events"] = strings.Join(texts, "\n")
 			}
 		}
-		screen := screens[captureKey(sum.AgentPane)]
+		screen := screens[fleet.CaptureKey(sum.AgentPane)]
 		fields["screen"] = screen
 		r := ranked{agentSummary: sum, Evidence: []findEvidence{}}
 		for _, term := range terms {
@@ -288,7 +289,7 @@ func (s *Server) toolFindAgents(ctx context.Context, _ *mcpCall, args json.RawMe
 			}
 		}
 		if screen != "" {
-			r.ScreenTail = tailLines(compactScreen(screen), 20)
+			r.ScreenTail = fleet.TailLines(fleet.CompactScreen(screen), 20)
 		}
 		out = append(out, r)
 	}
@@ -320,12 +321,12 @@ func (s *Server) toolReadScreen(ctx context.Context, _ *mcpCall, args json.RawMe
 	if lines <= 0 {
 		lines = 60
 	}
-	screen, ok := s.Manager.CapturePanes(ctx, []AgentPane{agent}, min(lines, 500))[captureKey(agent)]
+	screen, ok := s.Manager.CapturePanes(ctx, []fleet.AgentPane{agent}, min(lines, 500))[fleet.CaptureKey(agent)]
 	if !ok {
 		return nil, fmt.Errorf("could not capture %s pane %s on %s", agent.AgentID, agent.PaneID, agent.SiteID)
 	}
 	if !a.Raw {
-		screen = compactScreen(screen)
+		screen = fleet.CompactScreen(screen)
 	}
 	return map[string]any{"agent": agent, "lines": lines, "screen": screen}, nil
 }

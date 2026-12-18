@@ -1,4 +1,4 @@
-package loom
+package fleet
 
 import (
 	"os"

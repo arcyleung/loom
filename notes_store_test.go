@@ -2,6 +2,7 @@ package loom
 
 import (
 	"errors"
+	"loom/internal/fleet"
 	"path/filepath"
 	"testing"
 	"time"
@@ -38,14 +39,14 @@ func TestNotesStoreConflictOnlyForUserEdits(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A live merge (v2) must not make a browser save based on v1 conflict.
-	if err := s.MergeLive(notesStates(Pane{Socket: sock, SessionName: "a", PaneID: "%1", Agent: "claude"})); err != nil {
+	if err := s.MergeLive(notesStates(fleet.Pane{Socket: sock, SessionName: "a", PaneID: "%1", Agent: "claude"})); err != nil {
 		t.Fatal(err)
 	}
 	if v := s.Get().Version; v != 2 {
 		t.Fatalf("live merge version = %d", v)
 	}
 	// An unchanged live merge does not bump the version.
-	_ = s.MergeLive(notesStates(Pane{Socket: sock, SessionName: "a", PaneID: "%1", Agent: "claude"}))
+	_ = s.MergeLive(notesStates(fleet.Pane{Socket: sock, SessionName: "a", PaneID: "%1", Agent: "claude"}))
 	if v := s.Get().Version; v != 2 {
 		t.Fatalf("no-op merge bumped version to %d", v)
 	}

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"loom/internal/fleet"
 	"loom/internal/settings"
 	"net/http"
 	"os"
@@ -23,7 +24,7 @@ import (
 )
 
 type Server struct {
-	Manager *Manager
+	Manager *fleet.Manager
 	Token   string
 	Log     *slog.Logger
 	Active  map[string]*terminalClient
@@ -46,7 +47,7 @@ type Server struct {
 	mcpSessions mcpSessions
 }
 
-func NewServer(manager *Manager, logger *slog.Logger) (*Server, error) {
+func NewServer(manager *fleet.Manager, logger *slog.Logger) (*Server, error) {
 	token := strings.TrimSpace(os.Getenv("LOOM_TOKEN"))
 	if token == "" {
 		tokenBytes := make([]byte, 32)
@@ -241,10 +242,10 @@ func (s *Server) sites(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"schema": "loom.v1", "sites": views})
 }
 
-func buildSiteView(state SiteState) siteView {
+func buildSiteView(state fleet.SiteState) siteView {
 	v := siteView{ID: state.Site.ID, Name: state.Site.Name, Host: state.Site.Host, User: state.Site.User, Port: state.Site.Port, Status: state.Status, Error: state.Error, LastScan: state.LastScan, Sockets: []socketView{}}
 	for _, remote := range state.Discovery.Sockets {
-		sv := socketView{ID: socketID(state.Site.ID, remote), Label: remoteLabel(remote), Status: "healthy", Sessions: []sessionView{}}
+		sv := socketView{ID: fleet.SocketID(state.Site.ID, remote), Label: remoteLabel(remote), Status: "healthy", Sessions: []sessionView{}}
 		for _, f := range state.Forwards {
 			if f.RemoteSocket == remote {
 				sv.Status, sv.Error = f.Status, f.Error
@@ -259,7 +260,7 @@ func buildSiteView(state SiteState) siteView {
 			}
 			idx, ok := seen[pane.SessionID]
 			if !ok {
-				sv.Sessions = append(sv.Sessions, sessionView{ID: targetID(state.Site.ID, remote, pane.SessionID), Name: pane.SessionName, Agent: pane.Agent, PaneID: pane.PaneID, Tag: pane.Tag, Color: pane.Color, CWD: pane.CWD, Title: pane.Title, Windows: []windowView{}})
+				sv.Sessions = append(sv.Sessions, sessionView{ID: fleet.TargetID(state.Site.ID, remote, pane.SessionID), Name: pane.SessionName, Agent: pane.Agent, PaneID: pane.PaneID, Tag: pane.Tag, Color: pane.Color, CWD: pane.CWD, Title: pane.Title, Windows: []windowView{}})
 				idx = len(sv.Sessions) - 1
 				seen[pane.SessionID] = idx
 			} else if sv.Sessions[idx].Agent == "" && pane.Agent != "" {
@@ -276,8 +277,8 @@ func buildSiteView(state SiteState) siteView {
 				session.Windows = append(session.Windows, windowView{ID: pane.WindowID, Name: pane.WindowName})
 				winIdx = len(session.Windows) - 1
 			}
-			session.Windows[winIdx].Panes = append(session.Windows[winIdx].Panes, paneView{ID: pane.PaneID, WindowID: pane.WindowID, PID: pane.PanePID, CurrentCommand: pane.CurrentCommand, Agent: pane.Agent, Tag: pane.Tag, Color: pane.Color, CWD: pane.CWD, Title: pane.Title, Activity: state.Activity[activityKey(remote, pane.PaneID)].State})
-			session.Activity = mergeActivity(session.Activity, state.Activity[activityKey(remote, pane.PaneID)].State)
+			session.Windows[winIdx].Panes = append(session.Windows[winIdx].Panes, paneView{ID: pane.PaneID, WindowID: pane.WindowID, PID: pane.PanePID, CurrentCommand: pane.CurrentCommand, Agent: pane.Agent, Tag: pane.Tag, Color: pane.Color, CWD: pane.CWD, Title: pane.Title, Activity: state.Activity[fleet.ActivityKey(remote, pane.PaneID)].State})
+			session.Activity = fleet.MergeActivity(session.Activity, state.Activity[fleet.ActivityKey(remote, pane.PaneID)].State)
 		}
 		v.Sockets = append(v.Sockets, sv)
 	}
@@ -311,7 +312,7 @@ func (s *Server) siteAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if action == "tags" && r.Method == http.MethodPost {
-		var req TagRequest
+		var req fleet.TagRequest
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_json"})
 			return
@@ -328,7 +329,7 @@ func (s *Server) siteAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if action == "agents" && r.Method == http.MethodPost {
-		var req SpawnRequest
+		var req fleet.SpawnRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_json"})
 			return
@@ -511,7 +512,7 @@ func (s *Server) terminal(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "target_stale"})
 		return
 	}
-	_, ok = s.Manager.localForward(site.ID, remoteSocket)
+	_, ok = s.Manager.LocalForward(site.ID, remoteSocket)
 	if !ok {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "forward_failed"})
 		return
@@ -538,7 +539,7 @@ func (s *Server) terminal(w http.ResponseWriter, r *http.Request) {
 	if site.IdentityFile != "" {
 		sshArgs = append(sshArgs, "-i", site.IdentityFile)
 	}
-	sshArgs = append(sshArgs, site.User+"@"+site.Host, "tmux -S "+shellQuote(remoteSocket)+" attach-session -t "+shellQuote(attachTarget))
+	sshArgs = append(sshArgs, site.User+"@"+site.Host, "tmux -S "+fleet.ShellQuote(remoteSocket)+" attach-session -t "+fleet.ShellQuote(attachTarget))
 	cmd := exec.Command("ssh", sshArgs...)
 	// tmux uses TERM to select a terminal capability set.  The Go service may
 	// itself run under a supervisor without a terminal environment, even though
@@ -635,18 +636,6 @@ func truncateRunes(s string, n int) string {
 	return s
 }
 
-// mergeActivity aggregates pane states into a session state: any working pane
-// makes the session working.
-func mergeActivity(current, pane string) string {
-	if current == ActivityWorking || pane == ActivityWorking {
-		return ActivityWorking
-	}
-	if current == ActivityIdle || pane == ActivityIdle {
-		return ActivityIdle
-	}
-	return ""
-}
-
 // activity returns agent pane activity keyed by "siteID|socketID|paneID", the
 // same identifiers the browser gets from /api/v1/sites.
 func (s *Server) activity(w http.ResponseWriter, r *http.Request) {
@@ -654,11 +643,11 @@ func (s *Server) activity(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
-	panes := map[string]PaneActivity{}
+	panes := map[string]fleet.PaneActivity{}
 	for _, state := range s.Manager.Snapshot() {
 		for _, pane := range state.Discovery.Panes {
-			if a, ok := state.Activity[activityKey(pane.Socket, pane.PaneID)]; ok {
-				panes[state.Site.ID+"|"+socketID(state.Site.ID, pane.Socket)+"|"+pane.PaneID] = a
+			if a, ok := state.Activity[fleet.ActivityKey(pane.Socket, pane.PaneID)]; ok {
+				panes[state.Site.ID+"|"+fleet.SocketID(state.Site.ID, pane.Socket)+"|"+pane.PaneID] = a
 			}
 		}
 	}

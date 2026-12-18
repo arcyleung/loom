@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"loom/internal/fleet"
 	"loom/internal/fsutil"
 	"os"
 	"sync"
@@ -115,7 +116,7 @@ func (s *NotesStore) commitLocked(data map[string]any, user bool) error {
 
 // Put replaces the map with data from a client that last saw baseVersion.
 // Live fields are re-merged from states before saving.
-func (s *NotesStore) Put(baseVersion int64, data map[string]any, states []SiteState) (NotesSnapshot, error) {
+func (s *NotesStore) Put(baseVersion int64, data map[string]any, states []fleet.SiteState) (NotesSnapshot, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if baseVersion < s.userVersion {
@@ -148,7 +149,7 @@ func (s *NotesStore) Update(fn func(data map[string]any) (bool, error)) (NotesSn
 
 // MergeLive refreshes live site and session nodes; it bumps the version only
 // when something actually changed.
-func (s *NotesStore) MergeLive(states []SiteState) error {
+func (s *NotesStore) MergeLive(states []fleet.SiteState) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	before, _ := json.Marshal(s.data)

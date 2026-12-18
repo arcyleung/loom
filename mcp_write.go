@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"loom/internal/event"
+	"loom/internal/fleet"
 	"strings"
 	"time"
 )
@@ -220,7 +221,7 @@ func (s *Server) mcpWriteTools(withAgent func(map[string]any) map[string]any) []
 				if err != nil {
 					return nil, err
 				}
-				req := TagRequest{SocketID: socketID(agent.SiteID, agent.pane.Socket), PaneID: agent.PaneID, Tag: a.Tag, Color: a.Color}
+				req := fleet.TagRequest{SocketID: fleet.SocketID(agent.SiteID, agent.Pane.Socket), PaneID: agent.PaneID, Tag: a.Tag, Color: a.Color}
 				if err := s.Manager.SetPaneTag(ctx, agent.SiteID, req); err != nil {
 					return nil, err
 				}
@@ -274,16 +275,16 @@ func (s *Server) mcpWriteTools(withAgent func(map[string]any) map[string]any) []
 
 // sendChecked resolves the agent, refuses busy agents unless forced, and
 // types the text.
-func (s *Server) sendChecked(ctx context.Context, agentID, paneID, text string, submit, force bool) (AgentPane, error) {
+func (s *Server) sendChecked(ctx context.Context, agentID, paneID, text string, submit, force bool) (fleet.AgentPane, error) {
 	agent, err := s.Manager.ResolveAgent(agentID, paneID)
 	if err != nil {
-		return AgentPane{}, err
+		return fleet.AgentPane{}, err
 	}
-	if act, ok := s.Manager.PaneState(agent); ok && act.State == ActivityWorking && !force {
-		return AgentPane{}, fmt.Errorf("%s on %s is working (for %s); wait for it to go idle, or pass force=true", agent.AgentID, agent.SiteID, time.Since(act.Since).Round(time.Second))
+	if act, ok := s.Manager.PaneState(agent); ok && act.State == fleet.ActivityWorking && !force {
+		return fleet.AgentPane{}, fmt.Errorf("%s on %s is working (for %s); wait for it to go idle, or pass force=true", agent.AgentID, agent.SiteID, time.Since(act.Since).Round(time.Second))
 	}
 	if err := s.Manager.SendText(ctx, agent, text, submit); err != nil {
-		return AgentPane{}, err
+		return fleet.AgentPane{}, err
 	}
 	return agent, nil
 }
@@ -307,7 +308,7 @@ func (s *Server) toolAskAgent(ctx context.Context, call *mcpCall, args json.RawM
 	if err != nil {
 		return nil, err
 	}
-	before := s.Manager.CapturePanes(ctx, []AgentPane{agent}, 300)[captureKey(agent)]
+	before := s.Manager.CapturePanes(ctx, []fleet.AgentPane{agent}, 300)[fleet.CaptureKey(agent)]
 	if _, err := s.sendChecked(ctx, a.AgentID, a.PaneID, a.Text, true, a.Force); err != nil {
 		return nil, err
 	}
@@ -330,12 +331,12 @@ wait:
 		case <-ticker.C:
 		}
 		act, _ := s.Manager.PaneState(agent)
-		working := act.State == ActivityWorking && act.Since.After(sent.Add(-2*time.Second))
+		working := act.State == fleet.ActivityWorking && act.Since.After(sent.Add(-2*time.Second))
 		if working {
 			sawWorking = true
 		}
 		switch {
-		case sawWorking && act.State == ActivityIdle:
+		case sawWorking && act.State == fleet.ActivityIdle:
 			break wait
 		case !sawWorking && time.Since(sent) > 20*time.Second:
 			break wait
@@ -348,8 +349,8 @@ wait:
 	// but the partial output is still worth logging.
 	capCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	after := s.Manager.CapturePanes(capCtx, []AgentPane{agent}, 300)[captureKey(agent)]
-	reply := trimTUIFooter(compactScreen(replyAfterPrompt(before, after, a.Text)))
+	after := s.Manager.CapturePanes(capCtx, []fleet.AgentPane{agent}, 300)[fleet.CaptureKey(agent)]
+	reply := fleet.TrimTUIFooter(fleet.CompactScreen(fleet.ReplyAfterPrompt(before, after, a.Text)))
 	kind := event.EventReply
 	if status != "done" {
 		kind = event.EventTimeout

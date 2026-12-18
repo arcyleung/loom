@@ -3,10 +3,10 @@ package loom
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"loom/internal/fleet"
 	"os"
 	"os/exec"
 	"strings"
@@ -40,11 +40,6 @@ type notesOperation struct {
 
 func siteNodeID(siteID string) string { return "site-" + siteID }
 
-func sessionNodeID(siteID, socket, session string) string {
-	h := sha256.Sum256([]byte(siteID + "\x00" + socket + "\x00" + session))
-	return "agent-" + hex.EncodeToString(h[:])[:16]
-}
-
 func newNoteID() string {
 	b := make([]byte, 8)
 	_, _ = rand.Read(b)
@@ -57,7 +52,7 @@ type liveNode struct {
 	fields       map[string]any
 }
 
-func liveNotesNodes(states []SiteState) []liveNode {
+func liveNotesNodes(states []fleet.SiteState) []liveNode {
 	var nodes []liveNode
 	for _, state := range states {
 		siteID := siteNodeID(state.Site.ID)
@@ -68,12 +63,12 @@ func liveNotesNodes(states []SiteState) []liveNode {
 		}})
 		// Group agent panes by session, keeping discovery order.
 		var order []string
-		sessions := map[string][]Pane{}
+		sessions := map[string][]fleet.Pane{}
 		for _, pane := range state.Discovery.Panes {
 			if pane.Agent == "" {
 				continue
 			}
-			id := sessionNodeID(state.Site.ID, pane.Socket, pane.SessionName)
+			id := fleet.SessionNodeID(state.Site.ID, pane.Socket, pane.SessionName)
 			if sessions[id] == nil {
 				order = append(order, id)
 			}
@@ -188,7 +183,7 @@ func appendChild(parent, child map[string]any) {
 // mergeNotes returns saved (or a fresh map) with live site and session nodes
 // refreshed from states. Live nodes keep their position and user children;
 // new ones are appended under their site; vanished ones are marked offline.
-func mergeNotes(saved map[string]any, states []SiteState) map[string]any {
+func mergeNotes(saved map[string]any, states []fleet.SiteState) map[string]any {
 	data := saved
 	root, _ := data["nodeData"].(map[string]any)
 	if root == nil || root["id"] == nil {

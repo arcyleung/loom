@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"loom/internal/fleet"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -83,8 +84,8 @@ func TestProbeCommandsQuoteArguments(t *testing.T) {
 		}
 		// Every user-supplied value appears only inside single quotes.
 		arg := resolved + p.Pattern + p.URL
-		if !strings.Contains(cmd, shellQuote(arg)) {
-			t.Fatalf("%s: %q does not contain the quoted argument %q", s, cmd, shellQuote(arg))
+		if !strings.Contains(cmd, fleet.ShellQuote(arg)) {
+			t.Fatalf("%s: %q does not contain the quoted argument %q", s, cmd, fleet.ShellQuote(arg))
 		}
 	}
 	if _, err := resolveProbePath("serve.sh", ""); err == nil {
@@ -166,7 +167,7 @@ func TestInterpretProbe(t *testing.T) {
 // localRunner runs probe commands with the local sh, in dir.
 type localRunner struct{ dir string }
 
-func (r localRunner) Run(ctx context.Context, _ Site, cmd string) ([]byte, error) {
+func (r localRunner) Run(ctx context.Context, _ fleet.Site, cmd string) ([]byte, error) {
 	c := exec.CommandContext(ctx, "sh", "-c", cmd)
 	c.Dir = r.dir
 	return c.Output()
@@ -193,7 +194,7 @@ func TestProbesRunLocally(t *testing.T) {
 	if _, err := exec.LookPath("pgrep"); err == nil {
 		items = append(items, probeItem{Spec: ProbeSpec{Kind: ProbeProcessRunning, Pattern: "no-such-process-loom-xyz"}})
 	}
-	res := runProbeBatch(context.Background(), localRunner{dir}, Site{ID: "local"}, items)
+	res := runProbeBatch(context.Background(), localRunner{dir}, fleet.Site{ID: "local"}, items)
 	want := []string{ResultPass, ResultFail, ResultPass, ResultUnknown}
 	for i, w := range want {
 		if res[i].Result != w {
@@ -236,7 +237,7 @@ type probeRunner struct {
 	delay    time.Duration
 }
 
-func (r *probeRunner) Run(_ context.Context, _ Site, cmd string) ([]byte, error) {
+func (r *probeRunner) Run(_ context.Context, _ fleet.Site, cmd string) ([]byte, error) {
 	n := r.inflight.Add(1)
 	defer r.inflight.Add(-1)
 	for {
@@ -293,7 +294,7 @@ func TestProberSchedulesBatchesAndStores(t *testing.T) {
 	_ = l.r.QueryRow(`SELECT turn_id FROM turns`).Scan(&turnID)
 	// The prober's manager knows the live agent on the site.
 	st.Site.Name = "bmc-40003"
-	ing.mgr.states["bmc-40003"] = &st
+	ing.mgr.States["bmc-40003"] = &st
 	pr := &probeRunner{fn: fakeProbeFn}
 	p := NewProber(ing.mgr, l, ProberOptions{Every: time.Hour, Tick: time.Second})
 	p.runner = pr
@@ -323,7 +324,7 @@ func TestProberSchedulesBatchesAndStores(t *testing.T) {
 	if n := queryInt(t, l, `SELECT count(*) FROM events WHERE seq = ? AND kind = 'probe'`, pc[0].EvidenceSeq); n != 1 {
 		t.Fatal("evidence_seq is not the probe event")
 	}
-	agentID := sessionNodeID("bmc-40003", testSock, "0")
+	agentID := fleet.SessionNodeID("bmc-40003", testSock, "0")
 	ic, _ := l.ListChecks(ctx, CheckQuery{ContractID: inv.ID})
 	if len(ic) != 1 || ic[0].Result != ResultFail || ic[0].AgentID != agentID || ic[0].TurnID != "" {
 		t.Fatalf("invariant check = %+v", ic)
@@ -381,8 +382,8 @@ func TestProberSchedulesBatchesAndStores(t *testing.T) {
 
 func TestProberSiteConcurrency(t *testing.T) {
 	l := openTestLog(t)
-	st := SiteState{Site: Site{ID: "s1"}, Status: "healthy"}
-	m := &Manager{states: map[string]*SiteState{"s1": &st}}
+	st := fleet.SiteState{Site: fleet.Site{ID: "s1"}, Status: "healthy"}
+	m := &fleet.Manager{States: map[string]*fleet.SiteState{"s1": &st}}
 	pr := &probeRunner{fn: fakeProbeFn, delay: 30 * time.Millisecond}
 	p := NewProber(m, l, ProberOptions{Concurrency: 2})
 	p.runner = pr
@@ -416,7 +417,7 @@ func TestProbesHTTPAndMCP(t *testing.T) {
 	}}
 	s.Prober = NewProber(s.Manager, s.Events, ProberOptions{})
 	s.Prober.runner = pr
-	agentID := sessionNodeID("bmc-40003", liveSock, "0")
+	agentID := fleet.SessionNodeID("bmc-40003", liveSock, "0")
 
 	code, body := doJSON(t, h, http.MethodPost, "/api/v1/probes", `{"agent_id":"`+agentID+`","probe":{"port_listening":{"port":7860,"addr":"127.0.0.1"}}}`)
 	res, _ := body["result"].(map[string]any)
@@ -498,7 +499,7 @@ func TestProbesRunLocallyNetworkAndGit(t *testing.T) {
 		{Spec: ProbeSpec{Kind: ProbeGitClean, Path: "$cwd"}, CWD: dir},
 		{Spec: ProbeSpec{Kind: ProbeGitClean, Path: "/"}},
 	}
-	res := runProbeBatch(context.Background(), localRunner{dir}, Site{ID: "local"}, items)
+	res := runProbeBatch(context.Background(), localRunner{dir}, fleet.Site{ID: "local"}, items)
 	want := []string{ResultPass, ResultFail, ResultPass, ResultPass, ResultFail, ResultFail}
 	for i, w := range want {
 		if res[i].Result != w {

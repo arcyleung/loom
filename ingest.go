@@ -10,9 +10,9 @@ import (
 	"fmt"
 	"log/slog"
 	"loom/internal/event"
+	"loom/internal/fleet"
 	"loom/internal/redact"
 	"os"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -69,8 +69,8 @@ type PaneMapping struct {
 
 type Ingestor struct {
 	log      *EventLog
-	mgr      *Manager
-	runner   CommandRunner
+	mgr      *fleet.Manager
+	runner   fleet.CommandRunner
 	spool    *Spool
 	tempDir  string
 	maxBytes int64
@@ -88,8 +88,8 @@ type Ingestor struct {
 	wg       sync.WaitGroup
 }
 
-func NewIngestor(m *Manager, l *EventLog, opts IngestOptions) (*Ingestor, error) {
-	i := &Ingestor{log: l, mgr: m, runner: m.runner, maxBytes: opts.MaxBytes, rawMax: opts.RawMaxBytes, interval: opts.Interval, redact: opts.Redact, logger: opts.Logger, notify: opts.Notify,
+func NewIngestor(m *fleet.Manager, l *EventLog, opts IngestOptions) (*Ingestor, error) {
+	i := &Ingestor{log: l, mgr: m, runner: m.Runner, maxBytes: opts.MaxBytes, rawMax: opts.RawMaxBytes, interval: opts.Interval, redact: opts.Redact, logger: opts.Logger, notify: opts.Notify,
 		runs: map[string]*Run{}, busy: map[string]bool{}, mappings: map[string]PaneMapping{}, lastErr: map[string]string{}}
 	if i.maxBytes <= 0 {
 		i.maxBytes = defaultIngestMaxBytes
@@ -98,7 +98,7 @@ func NewIngestor(m *Manager, l *EventLog, opts IngestOptions) (*Ingestor, error)
 		i.rawMax = defaultRawMaxBytes
 	}
 	if i.interval <= 0 {
-		i.interval = m.scanInterval
+		i.interval = m.ScanInterval
 	}
 	if i.logger == nil {
 		i.logger = slog.Default()
@@ -207,10 +207,6 @@ func (i *Ingestor) Mappings() []PaneMapping {
 	return out
 }
 
-func paneKeyOf(siteID string, p Pane) string {
-	return siteID + "|" + p.Socket + "|" + strconv.Itoa(p.ServerPID) + "|" + p.PaneID
-}
-
 func transcriptAgent(agent string) bool { return agent == "claude" || agent == "codex" }
 
 func newRunID(siteID, path string, inode uint64) string {
@@ -245,16 +241,16 @@ func tailAdvance(c fileChunk, skip bool, maxBytes int64) (lines []byte, offset i
 }
 
 type siteMapping struct {
-	pane    Pane
+	pane    fleet.Pane
 	agentID string
 	paneKey string
 	res     mapResult
 }
 
 // ScanSite maps and tails one site.
-func (i *Ingestor) ScanSite(ctx context.Context, st SiteState) error {
+func (i *Ingestor) ScanSite(ctx context.Context, st fleet.SiteState) error {
 	site := st.Site
-	var panes []Pane
+	var panes []fleet.Pane
 	var req ingestRequest
 	for _, p := range st.Discovery.Panes {
 		if !transcriptAgent(p.Agent) {
@@ -292,7 +288,7 @@ func (i *Ingestor) ScanSite(ctx context.Context, st SiteState) error {
 	return i.apply(ctx, site, panes, maps, chunks)
 }
 
-func (i *Ingestor) apply(ctx context.Context, site Site, panes []Pane, maps []mapResult, chunks []fileChunk) error {
+func (i *Ingestor) apply(ctx context.Context, site fleet.Site, panes []fleet.Pane, maps []mapResult, chunks []fileChunk) error {
 	now := time.Now().UTC()
 	// Pane → transcript. A transcript claimed by two panes (e.g. two Codex
 	// panes in one cwd with one active thread) is ambiguous for both.
@@ -311,7 +307,7 @@ func (i *Ingestor) apply(ctx context.Context, site Site, panes []Pane, maps []ma
 			continue
 		}
 		p := panes[r.I]
-		sm := siteMapping{pane: p, agentID: sessionNodeID(site.ID, p.Socket, p.SessionName), paneKey: paneKeyOf(site.ID, p), res: r}
+		sm := siteMapping{pane: p, agentID: fleet.SessionNodeID(site.ID, p.Socket, p.SessionName), paneKey: fleet.PaneKeyOf(site.ID, p), res: r}
 		if r.Status == "exact" && owners[r.Path] > 1 {
 			sm.res.Status, sm.res.Candidates = "ambiguous", []string{r.Path}
 		}
@@ -385,7 +381,7 @@ func (i *Ingestor) apply(ctx context.Context, site Site, panes []Pane, maps []ma
 
 // applyChunk ingests one transcript chunk and reports whether events were
 // written.
-func (i *Ingestor) applyChunk(ctx context.Context, site Site, c fileChunk, run *Run, byPath map[string]siteMapping, now time.Time) (bool, error) {
+func (i *Ingestor) applyChunk(ctx context.Context, site fleet.Site, c fileChunk, run *Run, byPath map[string]siteMapping, now time.Time) (bool, error) {
 	sm, mapped := byPath[c.Path]
 	var ended *Run
 	if c.Error != "" {

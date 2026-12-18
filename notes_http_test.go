@@ -3,6 +3,7 @@ package loom
 import (
 	"encoding/json"
 	"loom/internal/event"
+	"loom/internal/fleet"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,7 +13,7 @@ import (
 func testServer(t *testing.T) (*Server, http.Handler) {
 	t.Helper()
 	t.Setenv("LOOM_TOKEN", "test-token")
-	m := &Manager{states: map[string]*SiteState{}}
+	m := &fleet.Manager{States: map[string]*fleet.SiteState{}}
 	s, err := NewServer(m, nil)
 	if err != nil {
 		t.Fatal(err)

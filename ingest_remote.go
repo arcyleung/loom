@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"loom/internal/fleet"
 	"strconv"
 )
 
@@ -234,7 +235,7 @@ func ingestCommand(req ingestRequest) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return "python3 -I -c " + shellQuote(ingestScript) + " " + shellQuote(string(b)), nil
+	return "python3 -I -c " + fleet.ShellQuote(ingestScript) + " " + fleet.ShellQuote(string(b)), nil
 }
 
 // parseIngestOutput splits the script output into mapping results and file

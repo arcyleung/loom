@@ -1,4 +1,4 @@
-package loom
+package fleet
 
 import (
 	"bufio"
@@ -8,9 +8,9 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-)
 
-import "gopkg.in/yaml.v3"
+	"gopkg.in/yaml.v3"
+)
 
 var idPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
 var dotenvKeyPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)

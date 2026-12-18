@@ -1,4 +1,4 @@
-package loom
+package fleet
 
 import "testing"
 
@@ -8,7 +8,7 @@ func TestParseDiscoveryAndAgentAncestry(t *testing.T) {
 		"PANE|$0|work|@0|main|%0|100|bash\n" +
 		"PROC\t100\t90\tbash\n" +
 		"PROC\t90\t1\tclaude\n"
-	d, err := parseDiscovery(output)
+	d, err := ParseDiscovery(output)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -21,7 +21,7 @@ func TestParseDiscoveryAndAgentAncestry(t *testing.T) {
 }
 
 func TestShellQuote(t *testing.T) {
-	if got, want := shellQuote("a'b"), "'a'\\''b'"; got != want {
+	if got, want := ShellQuote("a'b"), "'a'\\''b'"; got != want {
 		t.Fatalf("shellQuote() = %q, want %q", got, want)
 	}
 }
@@ -30,7 +30,7 @@ func TestParseDiscoveryPaneTags(t *testing.T) {
 	output := "SOCKET\t/tmp/tmux-0/default\n" +
 		"PANE|$0|work|@0|main|%0|100|claude|#22c55e|auth | refactor\n" +
 		"PANE|$0|work|@0|main|%1|101|codex|bogus|\n"
-	d, err := parseDiscovery(output)
+	d, err := ParseDiscovery(output)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +53,7 @@ func TestParseDiscoveryTitleAndCWD(t *testing.T) {
 		"TITLE|%2|gx10-0fd3\n" +
 		"CWD|%0|/shared/a|b dir\n" +
 		"CWD|%1|/home/bmc\n"
-	d, err := parseDiscovery(output)
+	d, err := ParseDiscovery(output)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,14 +72,14 @@ func TestParseDiscoveryServerPID(t *testing.T) {
 	output := "SOCKET\t/tmp/tmux-0/default\n" +
 		"PANE|$0|work|@0|main|%3|100|claude||\n" +
 		"SRV|%3|4242\n"
-	d, err := parseDiscovery(output)
+	d, err := ParseDiscovery(output)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if d.Panes[0].ServerPID != 4242 {
 		t.Fatalf("server pid not parsed: %#v", d.Panes[0])
 	}
-	if got := paneKeyOf("s", d.Panes[0]); got != "s|/tmp/tmux-0/default|4242|%3" {
+	if got := PaneKeyOf("s", d.Panes[0]); got != "s|/tmp/tmux-0/default|4242|%3" {
 		t.Fatalf("pane key = %q", got)
 	}
 }

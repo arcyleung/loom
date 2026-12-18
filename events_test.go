@@ -3,6 +3,7 @@ package loom
 import (
 	"context"
 	"loom/internal/event"
+	"loom/internal/fleet"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -105,36 +106,36 @@ func TestEventLogSQLIsReadOnly(t *testing.T) {
 }
 
 func TestDiscoveryEvents(t *testing.T) {
-	site := Site{ID: "bmc-40003"}
+	site := fleet.Site{ID: "bmc-40003"}
 	sock := "/tmp/tmux-1000/default"
-	claude := Pane{Socket: sock, SessionName: "0", PaneID: "%2", Agent: "claude", CWD: "/a", Title: "one"}
-	shell := Pane{Socket: sock, SessionName: "0", PaneID: "%0"}
+	claude := fleet.Pane{Socket: sock, SessionName: "0", PaneID: "%2", Agent: "claude", CWD: "/a", Title: "one"}
+	shell := fleet.Pane{Socket: sock, SessionName: "0", PaneID: "%0"}
 
-	first := discoveryEvents(site, "connecting", "healthy", "", nil, []Pane{shell, claude}, false, true)
+	first := fleet.DiscoveryEvents(site, "connecting", "healthy", "", nil, []fleet.Pane{shell, claude}, false, true)
 	if len(first) != 2 || first[0].Kind != event.EventSiteStatus || first[1].Kind != event.EventSessionStart || first[1].Attrs["at_head_startup"] != true {
 		t.Fatalf("first scan: %+v", first)
 	}
-	if first[1].AgentID != sessionNodeID("bmc-40003", sock, "0") {
+	if first[1].AgentID != fleet.SessionNodeID("bmc-40003", sock, "0") {
 		t.Fatalf("agent id: %+v", first[1])
 	}
 
 	moved := claude
 	moved.CWD, moved.Title = "/b", "two"
-	ev := discoveryEvents(site, "healthy", "healthy", "", []Pane{shell, claude}, []Pane{shell, moved}, true, true)
+	ev := fleet.DiscoveryEvents(site, "healthy", "healthy", "", []fleet.Pane{shell, claude}, []fleet.Pane{shell, moved}, true, true)
 	if len(ev) != 2 || ev[0].Kind != event.EventCWD || ev[0].Text != "/b" || ev[0].Attrs["from"] != "/a" || ev[1].Kind != event.EventTitle {
 		t.Fatalf("changes: %+v", ev)
 	}
-	if ev := discoveryEvents(site, "healthy", "healthy", "", []Pane{claude}, []Pane{claude}, true, true); len(ev) != 0 {
+	if ev := fleet.DiscoveryEvents(site, "healthy", "healthy", "", []fleet.Pane{claude}, []fleet.Pane{claude}, true, true); len(ev) != 0 {
 		t.Fatalf("no-op rescan emitted: %+v", ev)
 	}
 
-	codex := Pane{Socket: sock, SessionName: "new", PaneID: "%5", Agent: "codex"}
-	ev = discoveryEvents(site, "healthy", "healthy", "", []Pane{claude}, []Pane{codex}, true, true)
+	codex := fleet.Pane{Socket: sock, SessionName: "new", PaneID: "%5", Agent: "codex"}
+	ev = fleet.DiscoveryEvents(site, "healthy", "healthy", "", []fleet.Pane{claude}, []fleet.Pane{codex}, true, true)
 	if len(ev) != 2 || ev[0].Kind != event.EventSessionStart || ev[0].Attrs["at_head_startup"] != nil || ev[1].Kind != event.EventSessionEnd {
 		t.Fatalf("start/end: %+v", ev)
 	}
 
-	ev = discoveryEvents(site, "healthy", "error", "timeout", []Pane{claude}, nil, true, false)
+	ev = fleet.DiscoveryEvents(site, "healthy", "error", "timeout", []fleet.Pane{claude}, nil, true, false)
 	if len(ev) != 1 || ev[0].Text != "error: timeout" {
 		t.Fatalf("site error: %+v", ev)
 	}

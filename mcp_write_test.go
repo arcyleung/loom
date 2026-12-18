@@ -3,6 +3,7 @@ package loom
 import (
 	"context"
 	"loom/internal/event"
+	"loom/internal/fleet"
 	"strings"
 	"testing"
 	"time"
@@ -13,7 +14,7 @@ type sendRunner struct {
 	cmds []string
 }
 
-func (r *sendRunner) Run(ctx context.Context, site Site, cmd string) ([]byte, error) {
+func (r *sendRunner) Run(ctx context.Context, site fleet.Site, cmd string) ([]byte, error) {
 	r.cmds = append(r.cmds, cmd)
 	return r.captureRunner.Run(ctx, site, cmd)
 }
@@ -31,7 +32,7 @@ func TestMCPNoteEditing(t *testing.T) {
 	s, h := liveLayoutServer(t)
 	s.MCP.ReadOnly = false
 	_ = s.Notes.MergeLive(s.Manager.Snapshot())
-	agentID := sessionNodeID("bmc-40003", liveSock, "0")
+	agentID := fleet.SessionNodeID("bmc-40003", liveSock, "0")
 	ch, cancel := s.Notes.Subscribe()
 	defer cancel()
 
@@ -67,8 +68,8 @@ func TestMCPSendToAgent(t *testing.T) {
 	s, h := liveLayoutServer(t)
 	s.MCP.ReadOnly = false
 	runner := &sendRunner{}
-	s.Manager.runner = runner
-	agentID := sessionNodeID("bmc-40003", liveSock, "0")
+	s.Manager.Runner = runner
+	agentID := fleet.SessionNodeID("bmc-40003", liveSock, "0")
 	b, _ := mcpPost(t, h, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"claude-code"}}}`, bearer)
 	session := map[string]string{"Authorization": "Bearer test-token", "Mcp-Session-Id": b.Header().Get("Mcp-Session-Id")}
 	rec, resp := mcpPost(t, h, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"send_to_agent","arguments":{"agent_id":"`+agentID+`","text":"line one\nit's line two"}}}`, session)
@@ -86,7 +87,7 @@ func TestMCPSendToAgent(t *testing.T) {
 		t.Fatalf("send not logged with actor: %+v", evs)
 	}
 	// Busy agents are refused unless forced.
-	s.Manager.states["bmc-40003"].Activity[activityKey(liveSock, "%2")] = PaneActivity{State: ActivityWorking, Since: time.Now()}
+	s.Manager.States["bmc-40003"].Activity[fleet.ActivityKey(liveSock, "%2")] = fleet.PaneActivity{State: fleet.ActivityWorking, Since: time.Now()}
 	if res := callTool(t, h, "send_to_agent", map[string]any{"agent_id": agentID, "text": "hi"}); res["isError"] != true || !strings.Contains(mustJSON(res), "working") {
 		t.Fatalf("busy agent not refused: %s", mustJSON(res))
 	}
@@ -101,21 +102,21 @@ func TestMCPSendToAgent(t *testing.T) {
 func TestReplyAfterPrompt(t *testing.T) {
 	before := "old output\n> "
 	after := "old output\n> what port is the server on?\n● It listens on 127.0.0.1:8010.\n> "
-	if got := replyAfterPrompt(before, after, "what port is the server on?"); got != "● It listens on 127.0.0.1:8010.\n>" {
+	if got := fleet.ReplyAfterPrompt(before, after, "what port is the server on?"); got != "● It listens on 127.0.0.1:8010.\n>" {
 		t.Fatalf("reply = %q", got)
 	}
 	// Prompt scrolled away: fall back to lines not seen before.
-	if got := replyAfterPrompt("a\nb", "b\nc\nd", "zzz"); got != "c\nd" {
+	if got := fleet.ReplyAfterPrompt("a\nb", "b\nc\nd", "zzz"); got != "c\nd" {
 		t.Fatalf("fallback = %q", got)
 	}
 }
 
 func TestTrimTUIFooter(t *testing.T) {
 	in := "● I'm in /shared/sdxl.\n✻ Cooked for 2s\n❯\u00a0\n  ⏵⏵ auto mode on (shift+tab to cycle)"
-	if got := trimTUIFooter(in); got != "● I'm in /shared/sdxl.\n✻ Cooked for 2s" {
+	if got := fleet.TrimTUIFooter(in); got != "● I'm in /shared/sdxl.\n✻ Cooked for 2s" {
 		t.Fatalf("trim = %q", got)
 	}
-	if got := trimTUIFooter("plain answer"); got != "plain answer" {
+	if got := fleet.TrimTUIFooter("plain answer"); got != "plain answer" {
 		t.Fatalf("no footer = %q", got)
 	}
 }

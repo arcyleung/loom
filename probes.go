@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"loom/internal/event"
+	"loom/internal/fleet"
 	"loom/internal/redact"
 	"net"
 	"regexp"
@@ -44,7 +45,7 @@ const (
 // probeCommand is the fixed read-only command for a probe whose path (if
 // any) is already resolved to an absolute path.
 func probeCommand(p ProbeSpec, resolved string) string {
-	q := shellQuote(resolved)
+	q := fleet.ShellQuote(resolved)
 	switch p.Kind {
 	case ProbeFileExists:
 		return "test -e " + q
@@ -53,7 +54,7 @@ func probeCommand(p ProbeSpec, resolved string) string {
 	case ProbePortListening:
 		return "ss -ltnH 2>/dev/null || ss -ltn"
 	case ProbeProcessRunning:
-		return "pgrep -af -- " + shellQuote(p.Pattern)
+		return "pgrep -af -- " + fleet.ShellQuote(p.Pattern)
 	case ProbeGitHead:
 		return "git -C " + q + " rev-parse HEAD"
 	case ProbeGitClean:
@@ -61,7 +62,7 @@ func probeCommand(p ProbeSpec, resolved string) string {
 		return "GIT_OPTIONAL_LOCKS=0 git -C " + q + " status --porcelain"
 	case ProbeHTTPOK:
 		// -q ignores ~/.curlrc; no proxy, no redirects, http(s) only.
-		return "curl -q -fsS -m 5 -o /dev/null -w '%{http_code}' --noproxy '*' --proto =http,https " + shellQuote(p.URL)
+		return "curl -q -fsS -m 5 -o /dev/null -w '%{http_code}' --noproxy '*' --proto =http,https " + fleet.ShellQuote(p.URL)
 	}
 	return ""
 }
@@ -333,7 +334,7 @@ func lastLine(s string) string {
 // runProbeBatch resolves, deduplicates and runs probes on one site as one
 // SSH command. Probes whose paths cannot be resolved are unknown without
 // running anything.
-func runProbeBatch(ctx context.Context, runner CommandRunner, site Site, items []probeItem) []ProbeResult {
+func runProbeBatch(ctx context.Context, runner fleet.CommandRunner, site fleet.Site, items []probeItem) []ProbeResult {
 	results := make([]ProbeResult, len(items))
 	var cmds []string
 	cmdIndex := map[string]int{}
@@ -401,8 +402,8 @@ type ProberOptions struct {
 // Prober schedules probes and stores their results as checks.
 type Prober struct {
 	log    *EventLog
-	mgr    *Manager
-	runner CommandRunner
+	mgr    *fleet.Manager
+	runner fleet.CommandRunner
 	opts   ProberOptions
 
 	mu   sync.Mutex
@@ -411,7 +412,7 @@ type Prober struct {
 	wg   sync.WaitGroup
 }
 
-func NewProber(m *Manager, l *EventLog, opts ProberOptions) *Prober {
+func NewProber(m *fleet.Manager, l *EventLog, opts ProberOptions) *Prober {
 	if opts.Every <= 0 {
 		opts.Every = defaultProbeEvery
 	}
@@ -424,7 +425,7 @@ func NewProber(m *Manager, l *EventLog, opts ProberOptions) *Prober {
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()
 	}
-	return &Prober{log: l, mgr: m, runner: m.runner, opts: opts, sems: map[string]chan struct{}{}}
+	return &Prober{log: l, mgr: m, runner: m.Runner, opts: opts, sems: map[string]chan struct{}{}}
 }
 
 // Start runs a scheduling pass every Tick until ctx is done.
@@ -462,7 +463,7 @@ func (p *Prober) sem(siteID string) chan struct{} {
 }
 
 // run runs a batch on a site under the site's concurrency limit.
-func (p *Prober) run(ctx context.Context, site Site, items []probeItem) []ProbeResult {
+func (p *Prober) run(ctx context.Context, site fleet.Site, items []probeItem) []ProbeResult {
 	sem := p.sem(site.ID)
 	select {
 	case sem <- struct{}{}:
@@ -477,13 +478,13 @@ func (p *Prober) run(ctx context.Context, site Site, items []probeItem) []ProbeR
 	return runProbeBatch(ctx, p.runner, site, items)
 }
 
-func (p *Prober) healthySite(siteID string) (Site, bool) {
+func (p *Prober) healthySite(siteID string) (fleet.Site, bool) {
 	for _, st := range p.mgr.Snapshot() {
 		if st.Site.ID == siteID {
 			return st.Site, st.Status == "healthy"
 		}
 	}
-	return Site{}, false
+	return fleet.Site{}, false
 }
 
 // probeJob is one contract probe to run for a subject, and how to store it.
@@ -577,7 +578,7 @@ func (p *Prober) runJobs(ctx context.Context, jobs []probeJob, actor string) ([]
 			continue
 		}
 		wg.Add(1)
-		go func(site Site, idx []int) {
+		go func(site fleet.Site, idx []int) {
 			defer wg.Done()
 			items := make([]probeItem, len(idx))
 			for k, i := range idx {
@@ -738,14 +739,14 @@ func prefixCols(prefix, cols string) string {
 // paths only. The result is logged as a probe event, which it returns as
 // seq, but it is not tied to any contract.
 func (p *Prober) RunAdhoc(ctx context.Context, agentID, paneID, siteID string, spec ProbeSpec, actor string) (ProbeResult, error) {
-	var site Site
+	var site fleet.Site
 	cwd := ""
 	if agentID != "" {
 		a, err := p.mgr.ResolveAgent(agentID, paneID)
 		if err != nil {
 			return ProbeResult{}, err
 		}
-		site, cwd, siteID = a.site, a.CWD, a.SiteID
+		site, cwd, siteID = a.Site, a.CWD, a.SiteID
 	} else {
 		if siteID == "" {
 			return ProbeResult{}, fmt.Errorf("agent_id or site_id is required")

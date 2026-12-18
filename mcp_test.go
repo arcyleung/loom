@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"loom/internal/event"
+	"loom/internal/fleet"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -17,7 +18,7 @@ type captureRunner struct{ screens map[string]string }
 
 var captureCmd = regexp.MustCompile(`printf '(LOOMCAP[0-9a-f]+\|\d+)\\n'; tmux -S '[^']*' capture-pane -p -J -S -\d+ -t '(%\d+)'`)
 
-func (r captureRunner) Run(_ context.Context, _ Site, cmd string) ([]byte, error) {
+func (r captureRunner) Run(_ context.Context, _ fleet.Site, cmd string) ([]byte, error) {
 	var b strings.Builder
 	for _, m := range captureCmd.FindAllStringSubmatch(cmd, -1) {
 		b.WriteString(m[1] + "\n" + r.screens[m[2]] + "\n\n\n")
@@ -33,17 +34,17 @@ func liveLayoutServer(t *testing.T) (*Server, http.Handler) {
 	t.Helper()
 	s, _ := testServer(t)
 	now := time.Now().UTC()
-	site := func(port, cwd, title, agent string) *SiteState {
+	site := func(port, cwd, title, agent string) *fleet.SiteState {
 		id := "bmc-" + port
-		pane := Pane{Socket: liveSock, SessionID: "$0", SessionName: "0", WindowID: "@0", PaneID: map[string]string{"40002": "%0", "40003": "%2", "40004": "%0"}[port], Agent: agent, CurrentCommand: agent, CWD: cwd, Title: title}
-		return &SiteState{Site: Site{ID: id, Name: id, Host: "203.0.113.10", User: "bmc", Port: 40000 + int(port[4]-'0')}, Status: "healthy", LastScan: now,
-			Discovery: Discovery{Sockets: []string{liveSock}, Panes: []Pane{pane}},
-			Activity:  map[string]PaneActivity{activityKey(liveSock, pane.PaneID): {State: ActivityIdle, Since: now.Add(-3 * time.Minute)}}}
+		pane := fleet.Pane{Socket: liveSock, SessionID: "$0", SessionName: "0", WindowID: "@0", PaneID: map[string]string{"40002": "%0", "40003": "%2", "40004": "%0"}[port], Agent: agent, CurrentCommand: agent, CWD: cwd, Title: title}
+		return &fleet.SiteState{Site: fleet.Site{ID: id, Name: id, Host: "203.0.113.10", User: "bmc", Port: 40000 + int(port[4]-'0')}, Status: "healthy", LastScan: now,
+			Discovery: fleet.Discovery{Sockets: []string{liveSock}, Panes: []fleet.Pane{pane}},
+			Activity:  map[string]fleet.PaneActivity{fleet.ActivityKey(liveSock, pane.PaneID): {State: fleet.ActivityIdle, Since: now.Add(-3 * time.Minute)}}}
 	}
-	s.Manager = &Manager{disableFwd: true, runner: captureRunner{screens: map[string]string{
+	s.Manager = &fleet.Manager{DisableFwd: true, Runner: captureRunner{screens: map[string]string{
 		"%2": "● Loaded the SDXL base 1.0 checkpoint\n  torch.float16 VAE patched; serving on :7860",
 		"%0": "› running iperf3 between nodes",
-	}}, states: map[string]*SiteState{
+	}}, States: map[string]*fleet.SiteState{
 		"bmc-40002": site("40002", "/shared_workspace_mfs/arthur/network-tests", "", "codex"),
 		"bmc-40003": site("40003", "/shared_workspace_mfs/arthur/sdxl", "SDXL inference server deployment", "claude"),
 		"bmc-40004": site("40004", "/shared_workspace_mfs/slurm", "", "codex"),
@@ -162,7 +163,7 @@ func TestMCPListAgentsAndScreen(t *testing.T) {
 	if len(agents) != 3 || !strings.Contains(mustJSON(agents), `"cwd":"/shared_workspace_mfs/arthur/sdxl"`) || !strings.Contains(mustJSON(agents), `"state":"idle"`) {
 		t.Fatalf("list_agents: %s", mustJSON(sc))
 	}
-	id := sessionNodeID("bmc-40003", liveSock, "0")
+	id := fleet.SessionNodeID("bmc-40003", liveSock, "0")
 	screen := callTool(t, h, "read_agent_screen", map[string]any{"agent_id": id})["structuredContent"].(map[string]any)
 	if !strings.Contains(screen["screen"].(string), "serving on :7860") {
 		t.Fatalf("screen: %s", mustJSON(screen))
@@ -191,7 +192,7 @@ func TestMCPQueryEventsSQL(t *testing.T) {
 
 func TestMCPFindAgentsMatchesIgnoringPunctuation(t *testing.T) {
 	s, h := liveLayoutServer(t)
-	s.Manager.runner = captureRunner{screens: map[string]string{"%2": "Downloading stabilityai/stable-diffusion-xl-base-1.0", "%0": "idle"}}
+	s.Manager.Runner = captureRunner{screens: map[string]string{"%2": "Downloading stabilityai/stable-diffusion-xl-base-1.0", "%0": "idle"}}
 	sc := callTool(t, h, "find_agents", map[string]any{"query": "stablediffusion"})["structuredContent"].(map[string]any)
 	top := sc["agents"].([]any)[0].(map[string]any)
 	if top["site_id"] != "bmc-40003" || top["score"].(float64) < 1 {
@@ -201,7 +202,7 @@ func TestMCPFindAgentsMatchesIgnoringPunctuation(t *testing.T) {
 
 func TestCompactScreen(t *testing.T) {
 	in := "──────────\n\n● Done\n   \n│ > prompt      │\n  status left        right side\n╰──────╯"
-	if got := compactScreen(in); got != "● Done\n│ > prompt   │\n  status left   right side" {
+	if got := fleet.CompactScreen(in); got != "● Done\n│ > prompt   │\n  status left   right side" {
 		t.Fatalf("compactScreen = %q", got)
 	}
 }

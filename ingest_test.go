@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"loom/internal/fleet"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -39,7 +40,7 @@ func decodeIngestCommand(cmd string) (ingestRequest, error) {
 	return req, json.Unmarshal([]byte(arg), &req)
 }
 
-func (r *fakeIngestRunner) Run(_ context.Context, _ Site, cmd string) ([]byte, error) {
+func (r *fakeIngestRunner) Run(_ context.Context, _ fleet.Site, cmd string) ([]byte, error) {
 	req, err := decodeIngestCommand(cmd)
 	if err != nil {
 		return nil, err
@@ -96,7 +97,7 @@ func (r *fakeIngestRunner) append(path, s string) {
 
 const testSock = "/tmp/tmux-1000/default"
 
-func ingestTestSetup(t *testing.T, runner *fakeIngestRunner, maxBytes int64) (*Ingestor, *EventLog, SiteState, string) {
+func ingestTestSetup(t *testing.T, runner *fakeIngestRunner, maxBytes int64) (*Ingestor, *EventLog, fleet.SiteState, string) {
 	t.Helper()
 	dir := t.TempDir()
 	l, err := OpenEventLog(filepath.Join(dir, "events.db"))
@@ -104,12 +105,12 @@ func ingestTestSetup(t *testing.T, runner *fakeIngestRunner, maxBytes int64) (*I
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = l.Close() })
-	m := &Manager{runner: runner, scanInterval: time.Second, states: map[string]*SiteState{}}
+	m := &fleet.Manager{Runner: runner, ScanInterval: time.Second, States: map[string]*fleet.SiteState{}}
 	ing, err := NewIngestor(m, l, IngestOptions{SpoolDir: filepath.Join(dir, "raw"), MaxBytes: maxBytes, Redact: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	st := SiteState{Site: Site{ID: "bmc-40003"}, Status: "healthy", Discovery: Discovery{Panes: []Pane{
+	st := fleet.SiteState{Site: fleet.Site{ID: "bmc-40003"}, Status: "healthy", Discovery: fleet.Discovery{Panes: []fleet.Pane{
 		{Socket: testSock, ServerPID: 3697670, SessionName: "0", PaneID: "%2", PanePID: 100, Agent: "claude", CWD: "/w/sdxl"},
 		{Socket: testSock, ServerPID: 3697670, SessionName: "0", PaneID: "%0", PanePID: 101, Agent: "bash"},
 	}}}
@@ -220,7 +221,7 @@ func TestIngestTailsRotatesAndResumes(t *testing.T) {
 	}
 	r := runs[0]
 	wantKey := "bmc-40003|" + testSock + "|3697670|%2"
-	if r.Offset != 16 || r.SpoolSize != 16 || r.Inode != 11 || r.PaneKey != wantKey || r.AgentID != sessionNodeID("bmc-40003", testSock, "0") || r.AgentKind != "claude" || r.SessionID != "s1" {
+	if r.Offset != 16 || r.SpoolSize != 16 || r.Inode != 11 || r.PaneKey != wantKey || r.AgentID != fleet.SessionNodeID("bmc-40003", testSock, "0") || r.AgentKind != "claude" || r.SessionID != "s1" {
 		t.Fatalf("run after first scan = %+v", r)
 	}
 	// The partial line completes; the next read starts at the stored offset.
@@ -314,7 +315,7 @@ func TestIngestMappingEventsAndAmbiguity(t *testing.T) {
 		files: map[string]*fakeTranscript{path: {inode: 1, data: []byte("{}\n")}},
 	}
 	ing, l, st, _ := ingestTestSetup(t, runner, 1024)
-	st.Discovery.Panes = []Pane{
+	st.Discovery.Panes = []fleet.Pane{
 		{Socket: testSock, ServerPID: 9, SessionName: "a", PaneID: "%2", PanePID: 1, Agent: "codex", CWD: "/w"},
 		{Socket: testSock, ServerPID: 9, SessionName: "b", PaneID: "%3", PanePID: 2, Agent: "codex", CWD: "/w"},
 		{Socket: testSock, ServerPID: 9, SessionName: "c", PaneID: "%4", PanePID: 3, Agent: "codex", CWD: "/v"},

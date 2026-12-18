@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"loom/internal/event"
+	"loom/internal/fleet"
 	"loom/internal/settings"
 	"net/http"
 	"os"
@@ -20,7 +21,7 @@ import (
 )
 
 func main() {
-	if err := loom.LoadDotEnv(".env"); err != nil {
+	if err := fleet.LoadDotEnv(".env"); err != nil {
 		fmt.Fprintf(os.Stderr, "dotenv error: %v\n", err)
 		os.Exit(2)
 	}
@@ -31,14 +32,14 @@ func main() {
 	ingestEnabled := flag.Bool("ingest", envBool("LOOM_INGEST", true), "tail agent transcripts into runs/turns/steps/effects (env LOOM_INGEST)")
 	mcpReadOnly := flag.Bool("mcp-readonly", envBool("MCP_READONLY", true), "MCP clients may only read; set false to allow note edits and sending prompts to agents (env MCP_READONLY)")
 	flag.Parse()
-	cfg, err := loom.LoadConfig(*configPath)
+	cfg, err := fleet.LoadConfig(*configPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "config error: %v\n", err)
 		os.Exit(2)
 	}
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	var server *loom.Server
-	manager, err := loom.NewManager(cfg, loom.ManagerOptions{OnEvents: func(events []event.Event) {
+	manager, err := fleet.NewManager(cfg, fleet.ManagerOptions{OnEvents: func(events []event.Event) {
 		if server != nil {
 			server.RecordEvents(events)
 		}

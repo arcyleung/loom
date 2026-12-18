@@ -1,4 +1,4 @@
-package loom
+package fleet
 
 import (
 	"context"
@@ -48,7 +48,7 @@ func TestParseActivityIgnoresJunk(t *testing.T) {
 
 func TestMergeActivity(t *testing.T) {
 	for _, tc := range [][3]string{{"", "", ""}, {"", "idle", "idle"}, {"idle", "working", "working"}, {"working", "idle", "working"}, {"idle", "", "idle"}} {
-		if got := mergeActivity(tc[0], tc[1]); got != tc[2] {
+		if got := MergeActivity(tc[0], tc[1]); got != tc[2] {
 			t.Errorf("mergeActivity(%q,%q)=%q want %q", tc[0], tc[1], got, tc[2])
 		}
 	}
@@ -80,7 +80,7 @@ func TestPollActivityAgainstRealTmux(t *testing.T) {
 		t.Fatalf("tmux: %v %s", err, out)
 	}
 	t.Cleanup(func() { _ = exec.Command("tmux", "-S", sock, "kill-server").Run() })
-	m := &Manager{runner: localShellRunner{}, activityBusy: map[string]bool{}, states: map[string]*SiteState{
+	m := &Manager{Runner: localShellRunner{}, activityBusy: map[string]bool{}, States: map[string]*SiteState{
 		"local": {Site: Site{ID: "local"}, Status: "healthy", Discovery: Discovery{Sockets: []string{sock}, Panes: []Pane{{Socket: sock, PaneID: "%0", Agent: "claude"}}}},
 	}}
 	poll := func() PaneActivity {
@@ -88,7 +88,7 @@ func TestPollActivityAgainstRealTmux(t *testing.T) {
 		if err := m.PollActivity(context.Background(), "local"); err != nil {
 			t.Fatal(err)
 		}
-		return m.states["local"].Activity[activityKey(sock, "%0")]
+		return m.States["local"].Activity[ActivityKey(sock, "%0")]
 	}
 	if a := poll(); a.State != ActivityWorking {
 		t.Fatalf("footer marker not detected: %#v", a)
@@ -97,4 +97,10 @@ func TestPollActivityAgainstRealTmux(t *testing.T) {
 	if a := poll(); a.State != ActivityIdle {
 		t.Fatalf("transcript mention must not count as working: %#v", a)
 	}
+}
+
+type localShellRunner struct{}
+
+func (localShellRunner) Run(ctx context.Context, _ Site, cmd string) ([]byte, error) {
+	return exec.CommandContext(ctx, "sh", "-c", cmd).Output()
 }

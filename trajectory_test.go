@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"flag"
 	"loom/internal/event"
+	"loom/internal/fleet"
 	"loom/internal/redact"
 	"os"
 	"path/filepath"
@@ -91,7 +92,7 @@ func checkGolden(t *testing.T, name string, got []byte) {
 // ingestFixture feeds a fixture transcript (whose last line is partial)
 // through the ingestor with the given read cap, so the parser runs over
 // many scans with its state carried in runs.parse_state.
-func ingestFixture(t *testing.T, fixture, agent string, maxBytes int64, beforeScan func(*EventLog, string)) (*EventLog, *fakeIngestRunner, *Ingestor, SiteState, string) {
+func ingestFixture(t *testing.T, fixture, agent string, maxBytes int64, beforeScan func(*EventLog, string)) (*EventLog, *fakeIngestRunner, *Ingestor, fleet.SiteState, string) {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("testdata", fixture))
 	if err != nil {
@@ -106,7 +107,7 @@ func ingestFixture(t *testing.T, fixture, agent string, maxBytes int64, beforeSc
 	ing, l, st, _ := ingestTestSetup(t, runner, maxBytes)
 	st.Discovery.Panes[0].Agent = agent
 	if beforeScan != nil {
-		beforeScan(l, sessionNodeID("bmc-40003", testSock, "0"))
+		beforeScan(l, fleet.SessionNodeID("bmc-40003", testSock, "0"))
 	}
 	ctx := context.Background()
 	for i := 0; i < 200; i++ {

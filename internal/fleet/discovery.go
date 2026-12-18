@@ -1,4 +1,4 @@
-package loom
+package fleet
 
 import (
 	"context"
@@ -101,10 +101,10 @@ func Discover(ctx context.Context, runner CommandRunner, site Site) (Discovery, 
 	if err != nil {
 		return Discovery{}, err
 	}
-	return parseDiscovery(string(b))
+	return ParseDiscovery(string(b))
 }
 
-func parseDiscovery(output string) (Discovery, error) {
+func ParseDiscovery(output string) (Discovery, error) {
 	var d Discovery
 	seenSockets := map[string]bool{}
 	seenPanes := map[string]bool{}
@@ -236,4 +236,8 @@ func cleanPaneTitle(title, hostname, tag, cwd string) string {
 		return ""
 	}
 	return title
+}
+
+func PaneKeyOf(siteID string, p Pane) string {
+	return siteID + "|" + p.Socket + "|" + strconv.Itoa(p.ServerPID) + "|" + p.PaneID
 }

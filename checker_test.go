@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"loom/internal/fleet"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -158,18 +159,18 @@ const checkerPath = "/home/u/.claude/projects/-w-sdxl/s.jsonl"
 
 // checkerIngest sets up an ingestor over log l with one claude pane on
 // bmc-40003 whose transcript starts empty.
-func checkerIngest(t *testing.T, l *EventLog) (*Ingestor, *fakeIngestRunner, SiteState) {
+func checkerIngest(t *testing.T, l *EventLog) (*Ingestor, *fakeIngestRunner, fleet.SiteState) {
 	t.Helper()
 	runner := &fakeIngestRunner{
 		maps:  map[string]mapResult{"%2": {Status: "exact", Agent: "claude", Path: checkerPath, SessionID: "s"}},
 		files: map[string]*fakeTranscript{checkerPath: {inode: 3, data: nil}},
 	}
-	m := &Manager{runner: runner, scanInterval: time.Second, states: map[string]*SiteState{}}
+	m := &fleet.Manager{Runner: runner, ScanInterval: time.Second, States: map[string]*fleet.SiteState{}}
 	ing, err := NewIngestor(m, l, IngestOptions{SpoolDir: filepath.Join(t.TempDir(), "raw"), Redact: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	st := SiteState{Site: Site{ID: "bmc-40003"}, Status: "healthy", Discovery: Discovery{Panes: []Pane{
+	st := fleet.SiteState{Site: fleet.Site{ID: "bmc-40003"}, Status: "healthy", Discovery: fleet.Discovery{Panes: []fleet.Pane{
 		{Socket: testSock, ServerPID: 77, SessionName: "0", PaneID: "%2", PanePID: 100, Agent: "claude", CWD: "/w/sdxl"},
 	}}}
 	return ing, runner, st
@@ -188,7 +189,7 @@ func openTestLog(t *testing.T) *EventLog {
 func TestInvariantFiresOnIngest(t *testing.T) {
 	l := openTestLog(t)
 	ctx := context.Background()
-	agentID := sessionNodeID("bmc-40003", testSock, "0")
+	agentID := fleet.SessionNodeID("bmc-40003", testSock, "0")
 	inv, err := l.CreateContract(ctx, ContractInput{Scope: ScopeGlobal, Kind: KindInvariant, Clause: json.RawMessage(`{"no_command": "git push --force"}`)}, HumanAuthor("arthur"))
 	if err != nil {
 		t.Fatal(err)
@@ -327,7 +328,7 @@ func TestStenoUpsertKeepsHumanContracts(t *testing.T) {
 		t.Fatal("edit to a clause the kind does not allow was accepted")
 	}
 	// An inferred invariant is only enforced once accepted.
-	agentID := sessionNodeID("bmc-40003", testSock, "0")
+	agentID := fleet.SessionNodeID("bmc-40003", testSock, "0")
 	ins, _, _, err = l.ReplaceInferred(ctx, turnID, meta2, "stenographer:m2:v1", []ContractInput{{Scope: ScopeAgent, ScopeRef: agentID, Kind: KindInvariant, Clause: json.RawMessage(`{"no_command":"make"}`)}})
 	if err != nil || ins != 1 {
 		t.Fatal(err)

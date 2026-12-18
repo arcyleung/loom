@@ -2,15 +2,16 @@ package loom
 
 import (
 	"encoding/json"
+	"loom/internal/fleet"
 	"strings"
 	"testing"
 )
 
-func notesStates(panes ...Pane) []SiteState {
-	return []SiteState{{
-		Site:      Site{ID: "node-a", Name: "node A"},
+func notesStates(panes ...fleet.Pane) []fleet.SiteState {
+	return []fleet.SiteState{{
+		Site:      fleet.Site{ID: "node-a", Name: "node A"},
 		Status:    "healthy",
-		Discovery: Discovery{Sockets: []string{"/tmp/tmux-0/default"}, Panes: panes},
+		Discovery: fleet.Discovery{Sockets: []string{"/tmp/tmux-0/default"}, Panes: panes},
 	}}
 }
 
@@ -31,15 +32,15 @@ func mustJSON(v any) string {
 func TestMergeNotesBuildsLiveTree(t *testing.T) {
 	sock := "/tmp/tmux-0/default"
 	data := mergeNotes(nil, notesStates(
-		Pane{Socket: sock, SessionName: "review", PaneID: "%1", Agent: "claude", Tag: "auth fix", Color: "#22c55e"},
-		Pane{Socket: sock, SessionName: "review", PaneID: "%2", Agent: "claude"},
-		Pane{Socket: sock, SessionName: "shell", PaneID: "%3"},
+		fleet.Pane{Socket: sock, SessionName: "review", PaneID: "%1", Agent: "claude", Tag: "auth fix", Color: "#22c55e"},
+		fleet.Pane{Socket: sock, SessionName: "review", PaneID: "%2", Agent: "claude"},
+		fleet.Pane{Socket: sock, SessionName: "shell", PaneID: "%3"},
 	))
 	site := findNote(t, data, siteNodeID("node-a"))
 	if site["topic"] != "node A" || len(children(site)) != 1 {
 		t.Fatalf("site node wrong: %s", mustJSON(site))
 	}
-	agent := findNote(t, data, sessionNodeID("node-a", sock, "review"))
+	agent := findNote(t, data, fleet.SessionNodeID("node-a", sock, "review"))
 	if agent["topic"] != "review · claude" || !strings.Contains(mustJSON(agent["tags"]), `"text":"auth fix"`) || !strings.Contains(mustJSON(agent["style"]), "#22c55e") {
 		t.Fatalf("agent node wrong: %s", mustJSON(agent))
 	}
@@ -47,8 +48,8 @@ func TestMergeNotesBuildsLiveTree(t *testing.T) {
 
 func TestMergeNotesKeepsUserNotesAndMarksOffline(t *testing.T) {
 	sock := "/tmp/tmux-0/default"
-	review := sessionNodeID("node-a", sock, "review")
-	data := mergeNotes(nil, notesStates(Pane{Socket: sock, SessionName: "review", PaneID: "%1", Agent: "claude"}))
+	review := fleet.SessionNodeID("node-a", sock, "review")
+	data := mergeNotes(nil, notesStates(fleet.Pane{Socket: sock, SessionName: "review", PaneID: "%1", Agent: "claude"}))
 	data, _ = applyNotesOperations(data, []notesOperation{{Op: "add_note", ParentID: review, Text: "line one\nline two"}})
 	// Round-trip through JSON like the browser's localStorage does.
 	var saved map[string]any
@@ -63,8 +64,8 @@ func TestMergeNotesKeepsUserNotesAndMarksOffline(t *testing.T) {
 	appendChild(root, moved.(map[string]any))
 
 	merged := mergeNotes(saved, notesStates(
-		Pane{Socket: sock, SessionName: "review", PaneID: "%1", Agent: "codex", Tag: "now tagged"},
-		Pane{Socket: sock, SessionName: "new", PaneID: "%4", Agent: "claude"},
+		fleet.Pane{Socket: sock, SessionName: "review", PaneID: "%1", Agent: "codex", Tag: "now tagged"},
+		fleet.Pane{Socket: sock, SessionName: "new", PaneID: "%4", Agent: "claude"},
 	))
 	agent := findNote(t, merged, review)
 	if agent["topic"] != "review · codex" || !strings.Contains(mustJSON(agent["tags"]), "now tagged") {
@@ -76,7 +77,7 @@ func TestMergeNotesKeepsUserNotesAndMarksOffline(t *testing.T) {
 	if kids := children(agent); len(kids) != 1 || kids[0].(map[string]any)["topic"] != "line one\nline two" {
 		t.Fatalf("user note lost: %s", mustJSON(agent))
 	}
-	findNote(t, merged, sessionNodeID("node-a", sock, "new"))
+	findNote(t, merged, fleet.SessionNodeID("node-a", sock, "new"))
 
 	gone := mergeNotes(merged, notesStates())
 	agent = findNote(t, gone, review)
@@ -104,11 +105,11 @@ func TestApplyNotesOperations(t *testing.T) {
 func TestMergeNotesShowsAgentCWD(t *testing.T) {
 	sock := "/tmp/tmux-0/default"
 	data := mergeNotes(nil, notesStates(
-		Pane{Socket: sock, SessionName: "0", PaneID: "%2", Agent: "claude", CWD: "/shared/sdxl", Title: "SDXL inference server deployment"},
-		Pane{Socket: sock, SessionName: "multi", PaneID: "%4", Agent: "claude", CWD: "/a"},
-		Pane{Socket: sock, SessionName: "multi", PaneID: "%5", Agent: "codex", CWD: "/b"},
+		fleet.Pane{Socket: sock, SessionName: "0", PaneID: "%2", Agent: "claude", CWD: "/shared/sdxl", Title: "SDXL inference server deployment"},
+		fleet.Pane{Socket: sock, SessionName: "multi", PaneID: "%4", Agent: "claude", CWD: "/a"},
+		fleet.Pane{Socket: sock, SessionName: "multi", PaneID: "%5", Agent: "codex", CWD: "/b"},
 	))
-	agent := findNote(t, data, sessionNodeID("node-a", sock, "0"))
+	agent := findNote(t, data, fleet.SessionNodeID("node-a", sock, "0"))
 	if agent["topic"] != "0 · claude\n/shared/sdxl" {
 		t.Fatalf("topic = %q", agent["topic"])
 	}
@@ -116,7 +117,7 @@ func TestMergeNotesShowsAgentCWD(t *testing.T) {
 	if meta["site_id"] != "node-a" || !strings.Contains(mustJSON(meta["panes"]), `"title":"SDXL inference server deployment"`) {
 		t.Fatalf("metadata wrong: %s", mustJSON(meta))
 	}
-	multi := findNote(t, data, sessionNodeID("node-a", sock, "multi"))
+	multi := findNote(t, data, fleet.SessionNodeID("node-a", sock, "multi"))
 	if multi["topic"] != "multi · claude\nclaude /a\ncodex /b" {
 		t.Fatalf("multi topic = %q", multi["topic"])
 	}

@@ -1,4 +1,4 @@
-package loom
+package fleet
 
 import (
 	"context"
@@ -26,8 +26,8 @@ type AgentPane struct {
 	Title    string       `json:"title,omitempty"`
 	Tag      string       `json:"tag,omitempty"`
 	Activity *PaneStatus  `json:"activity,omitempty"`
-	site     Site         `json:"-"`
-	pane     Pane         `json:"-"`
+	Site     Site         `json:"-"`
+	Pane     Pane         `json:"-"`
 	state    PaneActivity `json:"-"`
 }
 
@@ -62,8 +62,8 @@ func (m *Manager) Agents(siteID string) []AgentPane {
 			if p.Agent == "" {
 				continue
 			}
-			a := AgentPane{AgentID: sessionNodeID(st.Site.ID, p.Socket, p.SessionName), SiteID: st.Site.ID, SiteName: st.Site.Name, Host: siteHost(st.Site), Session: p.SessionName, PaneID: p.PaneID, Agent: p.Agent, CWD: p.CWD, Title: p.Title, Tag: p.Tag, site: st.Site, pane: p}
-			if act, ok := st.Activity[activityKey(p.Socket, p.PaneID)]; ok {
+			a := AgentPane{AgentID: SessionNodeID(st.Site.ID, p.Socket, p.SessionName), SiteID: st.Site.ID, SiteName: st.Site.Name, Host: siteHost(st.Site), Session: p.SessionName, PaneID: p.PaneID, Agent: p.Agent, CWD: p.CWD, Title: p.Title, Tag: p.Tag, Site: st.Site, Pane: p}
+			if act, ok := st.Activity[ActivityKey(p.Socket, p.PaneID)]; ok {
 				a.state = act
 				a.Activity = &PaneStatus{State: act.State, Since: act.Since, For: now.Sub(act.Since).Round(time.Second).String()}
 			}
@@ -116,7 +116,7 @@ func (m *Manager) CapturePanes(ctx context.Context, agents []AgentPane, lines in
 	for _, group := range bySite {
 		group := group
 		go func() {
-			ch <- result{captureSite(ctx, m.runner, group, lines)}
+			ch <- result{captureSite(ctx, m.Runner, group, lines)}
 		}()
 	}
 	for range bySite {
@@ -127,7 +127,7 @@ func (m *Manager) CapturePanes(ctx context.Context, agents []AgentPane, lines in
 	return out
 }
 
-func captureKey(a AgentPane) string { return a.SiteID + "\x00" + a.pane.Socket + "\x00" + a.PaneID }
+func CaptureKey(a AgentPane) string { return a.SiteID + "\x00" + a.Pane.Socket + "\x00" + a.PaneID }
 
 func captureSite(ctx context.Context, runner CommandRunner, group []AgentPane, lines int) map[string]string {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -137,10 +137,10 @@ func captureSite(ctx context.Context, runner CommandRunner, group []AgentPane, l
 	marker := "LOOMCAP" + hex.EncodeToString(nonce)
 	var b strings.Builder
 	for i, a := range group {
-		fmt.Fprintf(&b, "printf '%s|%d\\n'; tmux -S %s capture-pane -p -J -S -%d -t %s 2>/dev/null; ", marker, i, shellQuote(a.pane.Socket), lines, shellQuote(a.PaneID))
+		fmt.Fprintf(&b, "printf '%s|%d\\n'; tmux -S %s capture-pane -p -J -S -%d -t %s 2>/dev/null; ", marker, i, ShellQuote(a.Pane.Socket), lines, ShellQuote(a.PaneID))
 	}
 	b.WriteString("true")
-	raw, err := runner.Run(ctx, group[0].site, b.String())
+	raw, err := runner.Run(ctx, group[0].Site, b.String())
 	if err != nil {
 		return nil
 	}
@@ -149,7 +149,7 @@ func captureSite(ctx context.Context, runner CommandRunner, group []AgentPane, l
 	var buf []string
 	flush := func() {
 		if cur >= 0 && cur < len(group) {
-			texts[captureKey(group[cur])] = tailLines(strings.Join(buf, "\n"), lines)
+			texts[CaptureKey(group[cur])] = TailLines(strings.Join(buf, "\n"), lines)
 		}
 		buf = nil
 	}
@@ -165,9 +165,9 @@ func captureSite(ctx context.Context, runner CommandRunner, group []AgentPane, l
 	return texts
 }
 
-// tailLines trims trailing blank lines (tmux pads the visible screen) and
+// TailLines trims trailing blank lines (tmux pads the visible screen) and
 // keeps the last n lines.
-func tailLines(s string, n int) string {
+func TailLines(s string, n int) string {
 	lines := strings.Split(strings.TrimRight(s, "\n \t"), "\n")
 	for i := range lines {
 		lines[i] = strings.TrimRight(lines[i], " \t")
@@ -180,9 +180,9 @@ func tailLines(s string, n int) string {
 
 var wideSpace = regexp.MustCompile(` {4,}`)
 
-// compactScreen drops blank lines and pure rule lines (TUI borders) and
+// CompactScreen drops blank lines and pure rule lines (TUI borders) and
 // collapses wide padding, so a screen excerpt shows content rather than chrome.
-func compactScreen(s string) string {
+func CompactScreen(s string) string {
 	var out []string
 	for _, line := range strings.Split(s, "\n") {
 		t := strings.TrimSpace(line)
@@ -223,16 +223,16 @@ func (m *Manager) SendText(ctx context.Context, a AgentPane, text string, submit
 	nonce := make([]byte, 6)
 	_, _ = rand.Read(nonce)
 	buf := "loom-" + hex.EncodeToString(nonce)
-	tmux := "tmux -S " + shellQuote(a.pane.Socket) + " "
-	cmd := "printf '%s' " + shellQuote(text) + " | " + tmux + "load-buffer -b " + buf + " - && " +
-		tmux + "paste-buffer -p -d -b " + buf + " -t " + shellQuote(a.PaneID)
+	tmux := "tmux -S " + ShellQuote(a.Pane.Socket) + " "
+	cmd := "printf '%s' " + ShellQuote(text) + " | " + tmux + "load-buffer -b " + buf + " - && " +
+		tmux + "paste-buffer -p -d -b " + buf + " -t " + ShellQuote(a.PaneID)
 	if submit {
 		// Give the TUI a moment to finish handling the paste before Enter.
-		cmd += " && sleep 0.3 && " + tmux + "send-keys -t " + shellQuote(a.PaneID) + " Enter"
+		cmd += " && sleep 0.3 && " + tmux + "send-keys -t " + ShellQuote(a.PaneID) + " Enter"
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	_, err := m.runner.Run(ctx, a.site, cmd)
+	_, err := m.Runner.Run(ctx, a.Site, cmd)
 	return err
 }
 
@@ -240,18 +240,18 @@ func (m *Manager) SendText(ctx context.Context, a AgentPane, text string, submit
 func (m *Manager) PaneState(a AgentPane) (PaneActivity, bool) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	st, ok := m.states[a.SiteID]
+	st, ok := m.States[a.SiteID]
 	if !ok {
 		return PaneActivity{}, false
 	}
-	act, ok := st.Activity[activityKey(a.pane.Socket, a.PaneID)]
+	act, ok := st.Activity[ActivityKey(a.Pane.Socket, a.PaneID)]
 	return act, ok
 }
 
-// replyAfterPrompt extracts what appeared on screen after the prompt was
+// ReplyAfterPrompt extracts what appeared on screen after the prompt was
 // sent: the lines after the last line that contains the start of the prompt,
 // or, if the prompt scrolled away, the lines that were not on screen before.
-func replyAfterPrompt(before, after, prompt string) string {
+func ReplyAfterPrompt(before, after, prompt string) string {
 	first := strings.TrimSpace(strings.SplitN(prompt, "\n", 2)[0])
 	if len([]rune(first)) > 40 {
 		first = string([]rune(first)[:40])
@@ -277,10 +277,10 @@ func replyAfterPrompt(before, after, prompt string) string {
 	return strings.TrimSpace(strings.Join(fresh, "\n"))
 }
 
-// trimTUIFooter drops an agent TUI's input box and status bar from the end of
+// TrimTUIFooter drops an agent TUI's input box and status bar from the end of
 // a screen excerpt: everything from the last prompt line ("❯" in Claude Code,
 // "›" in Codex, ">") within the final few lines.
-func trimTUIFooter(s string) string {
+func TrimTUIFooter(s string) string {
 	lines := strings.Split(s, "\n")
 	for i := len(lines) - 1; i >= 0 && i >= len(lines)-6; i-- {
 		t := strings.TrimLeft(lines[i], " \t\u00a0│")

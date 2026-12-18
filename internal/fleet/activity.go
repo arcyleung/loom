@@ -1,4 +1,4 @@
-package loom
+package fleet
 
 import (
 	"context"
@@ -35,7 +35,7 @@ type PaneActivity struct {
 	hash  string
 }
 
-func activityKey(socket, paneID string) string { return socket + "\x00" + paneID }
+func ActivityKey(socket, paneID string) string { return socket + "\x00" + paneID }
 
 func agentHasActivityMarker(agent string) bool { return agent == "claude" || agent == "codex" }
 
@@ -44,7 +44,7 @@ func activityScript(targets []Pane) string {
 	var b strings.Builder
 	for i, p := range targets {
 		fmt.Fprintf(&b, "c=$(tmux -S %s capture-pane -p -t %s 2>/dev/null) && { m=0; printf '%%s\\n' \"$c\" | grep -v '^[[:space:]]*$' | tail -n %d | grep -qiF %s && m=1; printf 'ACT|%d|%%s|%%s\\n' \"$m\" \"$(printf '%%s' \"$c\" | cksum | cut -d' ' -f1)\"; }\n",
-			shellQuote(p.Socket), shellQuote(p.PaneID), activityMarkerLines, shellQuote(activityMarker), i)
+			ShellQuote(p.Socket), ShellQuote(p.PaneID), activityMarkerLines, ShellQuote(activityMarker), i)
 	}
 	b.WriteString("true\n")
 	return b.String()
@@ -115,7 +115,7 @@ func (m *Manager) PollActivityAll(ctx context.Context) {
 // PollActivity samples every agent pane of one site in a single SSH command.
 func (m *Manager) PollActivity(ctx context.Context, siteID string) error {
 	m.mu.RLock()
-	state, ok := m.states[siteID]
+	state, ok := m.States[siteID]
 	if !ok {
 		m.mu.RUnlock()
 		return fmt.Errorf("unknown site %q", siteID)
@@ -134,7 +134,7 @@ func (m *Manager) PollActivity(ctx context.Context, siteID string) error {
 	if len(targets) > 0 {
 		ctx, cancel := context.WithTimeout(ctx, activityTimeout)
 		defer cancel()
-		out, err := m.runner.Run(ctx, site, activityScript(targets))
+		out, err := m.Runner.Run(ctx, site, activityScript(targets))
 		if err != nil {
 			return err
 		}
@@ -151,13 +151,25 @@ func (m *Manager) PollActivity(ctx context.Context, siteID string) error {
 		if !ok {
 			continue // pane vanished between discovery and sampling
 		}
-		key := activityKey(p.Socket, p.PaneID)
+		key := ActivityKey(p.Socket, p.PaneID)
 		prev, had := state.Activity[key]
 		next[key] = nextActivity(prev, had, p.Agent, s, now)
 		if had && prev.State != next[key].State {
-			events = append(events, event.Event{SiteID: siteID, AgentID: sessionNodeID(siteID, p.Socket, p.SessionName), PaneID: p.PaneID, Kind: event.EventActivity, Source: "activity", Text: next[key].State, Attrs: map[string]any{"from": prev.State, "agent": p.Agent}})
+			events = append(events, event.Event{SiteID: siteID, AgentID: SessionNodeID(siteID, p.Socket, p.SessionName), PaneID: p.PaneID, Kind: event.EventActivity, Source: "activity", Text: next[key].State, Attrs: map[string]any{"from": prev.State, "agent": p.Agent}})
 		}
 	}
 	state.Activity = next
 	return nil
+}
+
+// MergeActivity aggregates pane states into a session state: any working pane
+// makes the session working.
+func MergeActivity(current, pane string) string {
+	if current == ActivityWorking || pane == ActivityWorking {
+		return ActivityWorking
+	}
+	if current == ActivityIdle || pane == ActivityIdle {
+		return ActivityIdle
+	}
+	return ""
 }
