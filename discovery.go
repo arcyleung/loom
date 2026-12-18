@@ -16,7 +16,7 @@ const discoveryScript = `set -eu
 uid=$(id -u)
 sep='|'
 printf 'HOST\t%s\n' "$(hostname 2>/dev/null || true)"
-for root in "${TMUX_TMPDIR:-/tmp}/tmux-$uid" "/tmp/tmux-$uid"; do find "$root" -maxdepth 2 -type s -print 2>/dev/null | while IFS= read -r sock; do [ -n "$sock" ] || continue; tmux -S "$sock" has-session 2>/dev/null || continue; printf 'SOCKET\t%s\n' "$sock"; tmux -S "$sock" list-panes -a -F "PANE${sep}#{session_id}${sep}#{session_name}${sep}#{window_id}${sep}#{window_name}${sep}#{pane_id}${sep}#{pane_pid}${sep}#{pane_current_command}${sep}#{@loom_color}${sep}#{@loom_tag}" 2>/dev/null || true; tmux -S "$sock" list-panes -a -F "TITLE${sep}#{pane_id}${sep}#{pane_title}" 2>/dev/null || true; tmux -S "$sock" list-panes -a -F "CWD${sep}#{pane_id}${sep}#{pane_current_path}" 2>/dev/null || true; done; done
+for root in "${TMUX_TMPDIR:-/tmp}/tmux-$uid" "/tmp/tmux-$uid"; do find "$root" -maxdepth 2 -type s -print 2>/dev/null | while IFS= read -r sock; do [ -n "$sock" ] || continue; tmux -S "$sock" has-session 2>/dev/null || continue; printf 'SOCKET\t%s\n' "$sock"; tmux -S "$sock" list-panes -a -F "PANE${sep}#{session_id}${sep}#{session_name}${sep}#{window_id}${sep}#{window_name}${sep}#{pane_id}${sep}#{pane_pid}${sep}#{pane_current_command}${sep}#{@loom_color}${sep}#{@loom_tag}" 2>/dev/null || true; tmux -S "$sock" list-panes -a -F "TITLE${sep}#{pane_id}${sep}#{pane_title}" 2>/dev/null || true; tmux -S "$sock" list-panes -a -F "CWD${sep}#{pane_id}${sep}#{pane_current_path}" 2>/dev/null || true; tmux -S "$sock" list-panes -a -F "SRV${sep}#{pane_id}${sep}#{pid}" 2>/dev/null || true; done; done
 ps -eo pid=,ppid=,comm= 2>/dev/null | awk '{print "PROC\t"$1"\t"$2"\t"$3}'
 `
 
@@ -80,6 +80,10 @@ type Pane struct {
 	Tag            string `json:"tag,omitempty"`
 	// CWD is the working directory of the pane's foreground process.
 	CWD string `json:"cwd,omitempty"`
+	// ServerPID is the pid of the tmux server (#{pid}). Pane ids restart from
+	// %0 when the server restarts, so (site, socket, ServerPID, PaneID) is the
+	// stable pane key.
+	ServerPID int `json:"server_pid,omitempty"`
 	// Title is the agent-supplied pane title (Claude Code sets it to a short
 	// task summary). Empty when it is tmux's default (the hostname) or merely
 	// mirrors the Loom tag.
@@ -109,6 +113,7 @@ func parseDiscovery(output string) (Discovery, error) {
 	hostname := ""
 	titles := map[string]string{}
 	cwds := map[string]string{}
+	serverPIDs := map[string]int{}
 	for _, line := range strings.Split(output, "\n") {
 		if line == "" {
 			continue
@@ -148,6 +153,14 @@ func parseDiscovery(output string) (Discovery, error) {
 			}
 			continue
 		}
+		if rest, ok := strings.CutPrefix(line, "SRV|"); ok {
+			if id, v, ok := strings.Cut(rest, "|"); ok {
+				if pid, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
+					serverPIDs[currentSocket+"\x00"+id] = pid
+				}
+			}
+			continue
+		}
 		fields := strings.Split(line, "\t")
 		switch fields[0] {
 		case "HOST":
@@ -177,6 +190,7 @@ func parseDiscovery(output string) (Discovery, error) {
 	for i := range d.Panes {
 		key := d.Panes[i].Socket + "\x00" + d.Panes[i].PaneID
 		d.Panes[i].CWD = cwds[key]
+		d.Panes[i].ServerPID = serverPIDs[key]
 		d.Panes[i].Title = cleanPaneTitle(titles[key], hostname, d.Panes[i].Tag, d.Panes[i].CWD)
 	}
 	for i := range d.Panes {

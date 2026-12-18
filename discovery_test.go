@@ -67,3 +67,19 @@ func TestParseDiscoveryTitleAndCWD(t *testing.T) {
 		t.Fatalf("hostname title should be dropped: %#v", got)
 	}
 }
+
+func TestParseDiscoveryServerPID(t *testing.T) {
+	output := "SOCKET\t/tmp/tmux-0/default\n" +
+		"PANE|$0|work|@0|main|%3|100|claude||\n" +
+		"SRV|%3|4242\n"
+	d, err := parseDiscovery(output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Panes[0].ServerPID != 4242 {
+		t.Fatalf("server pid not parsed: %#v", d.Panes[0])
+	}
+	if got := paneKeyOf("s", d.Panes[0]); got != "s|/tmp/tmux-0/default|4242|%3" {
+		t.Fatalf("pane key = %q", got)
+	}
+}

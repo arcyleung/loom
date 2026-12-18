@@ -30,6 +30,14 @@ func (s *Server) RecordEvents(events []Event) []Event {
 	return out
 }
 
+// NotifyNotes wakes Notes viewers after events were written elsewhere (e.g.
+// by the transcript ingestor).
+func (s *Server) NotifyNotes() {
+	if s.Notes != nil {
+		s.Notes.Notify()
+	}
+}
+
 func parseEventQuery(v map[string][]string) (EventQuery, error) {
 	get := func(k string) string {
 		if len(v[k]) > 0 {

@@ -149,7 +149,7 @@ func OpenEventLog(path string) (*EventLog, error) {
 		return nil, fmt.Errorf("open event log: %w", err)
 	}
 	w.SetMaxOpenConns(1)
-	if _, err := w.Exec(eventsSchema); err != nil {
+	if _, err := w.Exec(eventsSchema + trajectorySchema); err != nil {
 		_ = w.Close()
 		return nil, fmt.Errorf("init event log schema: %w", err)
 	}
@@ -196,40 +196,60 @@ func (l *EventLog) Append(ctx context.Context, events ...Event) ([]Event, error)
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	ins, err := newEventInserter(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	defer ins.Close()
+	out := make([]Event, len(events))
+	for i, e := range events {
+		if out[i], err = ins.insert(ctx, e); err != nil {
+			return nil, err
+		}
+	}
+	return out, tx.Commit()
+}
+
+// eventInserter appends events inside a caller's transaction, so other rows
+// written in the same transaction can carry the events' seq.
+type eventInserter struct {
+	stmt *sql.Stmt
+	now  time.Time
+}
+
+func newEventInserter(ctx context.Context, tx *sql.Tx) (*eventInserter, error) {
 	stmt, err := tx.PrepareContext(ctx, `INSERT INTO events (ts, observed_ts, site_id, agent_id, pane_id, kind, source, actor, repo, ref, commit_sha, text, truncated, attrs) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
 	if err != nil {
 		return nil, err
 	}
-	defer stmt.Close()
-	now := time.Now().UTC()
-	out := make([]Event, len(events))
-	for i, e := range events {
-		if e.Kind == "" {
-			return nil, fmt.Errorf("event kind is required")
-		}
-		e.ObservedTS = now
-		if e.TS.IsZero() {
-			e.TS = now
-		}
-		clampEventText(&e)
-		var attrs any
-		if len(e.Attrs) > 0 {
-			b, err := json.Marshal(e.Attrs)
-			if err != nil {
-				return nil, fmt.Errorf("event attrs: %w", err)
-			}
-			attrs = string(b)
-		}
-		res, err := stmt.ExecContext(ctx, formatTS(e.TS), formatTS(e.ObservedTS), e.SiteID, e.AgentID, e.PaneID, e.Kind, e.Source, e.Actor, e.Repo, e.Ref, e.Commit, e.Text, e.Truncated, attrs)
-		if err != nil {
-			return nil, err
-		}
-		if e.Seq, err = res.LastInsertId(); err != nil {
-			return nil, err
-		}
-		out[i] = e
+	return &eventInserter{stmt: stmt, now: time.Now().UTC()}, nil
+}
+
+func (ins *eventInserter) Close() error { return ins.stmt.Close() }
+
+func (ins *eventInserter) insert(ctx context.Context, e Event) (Event, error) {
+	if e.Kind == "" {
+		return e, fmt.Errorf("event kind is required")
 	}
-	return out, tx.Commit()
+	e.ObservedTS = ins.now
+	if e.TS.IsZero() {
+		e.TS = ins.now
+	}
+	clampEventText(&e)
+	var attrs any
+	if len(e.Attrs) > 0 {
+		b, err := json.Marshal(e.Attrs)
+		if err != nil {
+			return e, fmt.Errorf("event attrs: %w", err)
+		}
+		attrs = string(b)
+	}
+	res, err := ins.stmt.ExecContext(ctx, formatTS(e.TS), formatTS(e.ObservedTS), e.SiteID, e.AgentID, e.PaneID, e.Kind, e.Source, e.Actor, e.Repo, e.Ref, e.Commit, e.Text, e.Truncated, attrs)
+	if err != nil {
+		return e, err
+	}
+	e.Seq, err = res.LastInsertId()
+	return e, err
 }
 
 // ftsQuery turns free text into an FTS5 query of quoted prefix terms, so user

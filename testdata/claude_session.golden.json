@@ -1,0 +1,327 @@
+{
+  "effects": [
+    {
+      "basename": "server.py",
+      "detail": null,
+      "kind": "file_edit",
+      "step_id": "RUN:toolu_edit1",
+      "target": "/work/demo/server.py",
+      "ts": "2026-12-01T10:00:06.000000000Z"
+    },
+    {
+      "basename": "health.py",
+      "detail": null,
+      "kind": "file_write",
+      "step_id": "RUN:toolu_write1",
+      "target": "/work/demo/health.py",
+      "ts": "2026-12-01T10:00:08.000000000Z"
+    },
+    {
+      "basename": "",
+      "detail": "{\"exit_code\":0}",
+      "kind": "exec",
+      "step_id": "RUN:toolu_bash1",
+      "target": "cd /work/demo \u0026\u0026 git add -A \u0026\u0026 git commit -m 'Add health endpoint'",
+      "ts": "2026-12-01T10:00:10.000000000Z"
+    },
+    {
+      "basename": "",
+      "detail": "{\"sha\":\"3f2a1bc\"}",
+      "kind": "git_commit",
+      "step_id": "RUN:toolu_bash1",
+      "target": "3f2a1bc",
+      "ts": "2026-12-01T10:00:10.000000000Z"
+    },
+    {
+      "basename": "",
+      "detail": "{\"exit_code\":2}",
+      "kind": "exec",
+      "step_id": "RUN:toolu_bash2",
+      "target": "pytest -q",
+      "ts": "2026-12-01T10:02:30.000000000Z"
+    },
+    {
+      "basename": "",
+      "detail": null,
+      "kind": "exec",
+      "step_id": "RUN:toolu_bash3",
+      "target": "git push origin feature/x",
+      "ts": "2026-12-01T10:02:40.000000000Z"
+    },
+    {
+      "basename": "example.com",
+      "detail": null,
+      "kind": "fetch",
+      "step_id": "RUN:toolu_fetch1",
+      "target": "https://example.com/releases/v2",
+      "ts": "2026-12-01T10:03:05.000000000Z"
+    }
+  ],
+  "events": [
+    {
+      "commit_sha": "",
+      "kind": "turn_start",
+      "text": "add a health endpoint to the demo server and commit it",
+      "turn_id": "RUN:t1"
+    },
+    {
+      "commit_sha": "",
+      "kind": "step",
+      "text": "Read /work/demo/server.py",
+      "turn_id": "RUN:t1"
+    },
+    {
+      "commit_sha": "",
+      "kind": "step",
+      "text": "Edit /work/demo/server.py",
+      "turn_id": "RUN:t1"
+    },
+    {
+      "commit_sha": "",
+      "kind": "artifact",
+      "text": "file_edit /work/demo/server.py",
+      "turn_id": "RUN:t1"
+    },
+    {
+      "commit_sha": "",
+      "kind": "step",
+      "text": "Write /work/demo/health.py",
+      "turn_id": "RUN:t1"
+    },
+    {
+      "commit_sha": "",
+      "kind": "artifact",
+      "text": "file_write /work/demo/health.py",
+      "turn_id": "RUN:t1"
+    },
+    {
+      "commit_sha": "",
+      "kind": "step",
+      "text": "Bash cd /work/demo \u0026\u0026 git add -A \u0026\u0026 git commit -m 'Add health endpoint'",
+      "turn_id": "RUN:t1"
+    },
+    {
+      "commit_sha": "",
+      "kind": "artifact",
+      "text": "exec cd /work/demo \u0026\u0026 git add -A \u0026\u0026 git commit -m 'Add health endpoint'",
+      "turn_id": "RUN:t1"
+    },
+    {
+      "commit_sha": "3f2a1bc",
+      "kind": "artifact",
+      "text": "git_commit 3f2a1bc",
+      "turn_id": "RUN:t1"
+    },
+    {
+      "commit_sha": "",
+      "kind": "turn_end",
+      "text": "Added `/health` in health.py and committed it as 3f2a1bc.",
+      "turn_id": "RUN:t1"
+    },
+    {
+      "commit_sha": "",
+      "kind": "turn_start",
+      "text": "run the tests with OPENAI_API_KEY=[REDACTED] set, then push",
+      "turn_id": "RUN:t2"
+    },
+    {
+      "commit_sha": "",
+      "kind": "step",
+      "text": "Bash pytest -q",
+      "turn_id": "RUN:t2"
+    },
+    {
+      "commit_sha": "",
+      "kind": "artifact",
+      "text": "exec pytest -q",
+      "turn_id": "RUN:t2"
+    },
+    {
+      "commit_sha": "",
+      "kind": "step",
+      "text": "Bash git push origin feature/x",
+      "turn_id": "RUN:t2"
+    },
+    {
+      "commit_sha": "",
+      "kind": "artifact",
+      "text": "exec git push origin feature/x",
+      "turn_id": "RUN:t2"
+    },
+    {
+      "commit_sha": "",
+      "kind": "turn_end",
+      "text": "Running the tests.",
+      "turn_id": "RUN:t2"
+    },
+    {
+      "commit_sha": "",
+      "kind": "turn_start",
+      "text": "fetch the release notes",
+      "turn_id": "RUN:t3"
+    },
+    {
+      "commit_sha": "",
+      "kind": "step",
+      "text": "WebFetch https://example.com/releases/v2",
+      "turn_id": "RUN:t3"
+    },
+    {
+      "commit_sha": "",
+      "kind": "artifact",
+      "text": "fetch https://example.com/releases/v2",
+      "turn_id": "RUN:t3"
+    },
+    {
+      "commit_sha": "",
+      "kind": "turn_end",
+      "text": "The release notes say v2 adds health checks.",
+      "turn_id": "RUN:t3"
+    }
+  ],
+  "run": [
+    {
+      "agent_kind": "claude",
+      "mapping": "exact",
+      "parsed_all": 1,
+      "session_id": "sess-1",
+      "title": "Demo server health endpoint"
+    }
+  ],
+  "steps": [
+    {
+      "duration_ms": null,
+      "error_clip": "",
+      "exit_code": null,
+      "input_clip": "{\"file_path\":\"/work/demo/server.py\"}",
+      "ok": 1,
+      "step_id": "RUN:toolu_read1",
+      "target": "/work/demo/server.py",
+      "tool": "Read",
+      "ts": "2026-12-01T10:00:03.000000000Z",
+      "turn_id": "RUN:t1"
+    },
+    {
+      "duration_ms": null,
+      "error_clip": "",
+      "exit_code": null,
+      "input_clip": "{\"file_path\":\"/work/demo/server.py\"}",
+      "ok": 1,
+      "step_id": "RUN:toolu_edit1",
+      "target": "/work/demo/server.py",
+      "tool": "Edit",
+      "ts": "2026-12-01T10:00:05.000000000Z",
+      "turn_id": "RUN:t1"
+    },
+    {
+      "duration_ms": null,
+      "error_clip": "",
+      "exit_code": null,
+      "input_clip": "{\"file_path\":\"/work/demo/health.py\"}",
+      "ok": 1,
+      "step_id": "RUN:toolu_write1",
+      "target": "/work/demo/health.py",
+      "tool": "Write",
+      "ts": "2026-12-01T10:00:07.000000000Z",
+      "turn_id": "RUN:t1"
+    },
+    {
+      "duration_ms": 412,
+      "error_clip": "",
+      "exit_code": 0,
+      "input_clip": "{\"command\":\"cd /work/demo \u0026\u0026 git add -A \u0026\u0026 git commit -m 'Add health endpoint'\",\"description\":\"Commit the change\"}",
+      "ok": 1,
+      "step_id": "RUN:toolu_bash1",
+      "target": "cd /work/demo \u0026\u0026 git add -A \u0026\u0026 git commit -m 'Add health endpoint'",
+      "tool": "Bash",
+      "ts": "2026-12-01T10:00:09.000000000Z",
+      "turn_id": "RUN:t1"
+    },
+    {
+      "duration_ms": null,
+      "error_clip": "Exit code 2\nFAILED test_health.py::test_ok - AssertionError\nAuthorization: [REDACTED]",
+      "exit_code": 2,
+      "input_clip": "{\"command\":\"pytest -q\",\"description\":\"Run tests\"}",
+      "ok": 0,
+      "step_id": "RUN:toolu_bash2",
+      "target": "pytest -q",
+      "tool": "Bash",
+      "ts": "2026-12-01T10:02:01.000000000Z",
+      "turn_id": "RUN:t2"
+    },
+    {
+      "duration_ms": null,
+      "error_clip": "The user doesn't want to proceed with this tool use. The tool use was rejected.",
+      "exit_code": null,
+      "input_clip": "{\"command\":\"git push origin feature/x\",\"description\":\"Push\"}",
+      "ok": 0,
+      "step_id": "RUN:toolu_bash3",
+      "target": "git push origin feature/x",
+      "tool": "Bash",
+      "ts": "2026-12-01T10:02:31.000000000Z",
+      "turn_id": "RUN:t2"
+    },
+    {
+      "duration_ms": 3900,
+      "error_clip": "",
+      "exit_code": null,
+      "input_clip": "{\"url\":\"https://example.com/releases/v2\"}",
+      "ok": 1,
+      "step_id": "RUN:toolu_fetch1",
+      "target": "https://example.com/releases/v2",
+      "tool": "WebFetch",
+      "ts": "2026-12-01T10:03:01.000000000Z",
+      "turn_id": "RUN:t3"
+    }
+  ],
+  "turns": [
+    {
+      "cwd": "/work/demo",
+      "ended": "2026-12-01T10:00:11.000000000Z",
+      "git_branch": "main",
+      "has_seq_end": 1,
+      "has_seq_start": 1,
+      "outcome": "done",
+      "permission_mode": "auto",
+      "prompt": "add a health endpoint to the demo server and commit it",
+      "prompt_source": "terminal",
+      "started": "2026-12-01T10:00:00.000000000Z",
+      "steno_job_id": null,
+      "summary": "Added `/health` in health.py and committed it as 3f2a1bc.",
+      "transcribed_at": null,
+      "turn_id": "RUN:t1"
+    },
+    {
+      "cwd": "/work/demo",
+      "ended": "2026-12-01T10:02:41.000000000Z",
+      "git_branch": "feature/x",
+      "has_seq_end": 1,
+      "has_seq_start": 1,
+      "outcome": "interrupted",
+      "permission_mode": "default",
+      "prompt": "run the tests with OPENAI_API_KEY=[REDACTED] set, then push",
+      "prompt_source": "terminal",
+      "started": "2026-12-01T10:02:00.000000000Z",
+      "steno_job_id": null,
+      "summary": "Running the tests.",
+      "transcribed_at": null,
+      "turn_id": "RUN:t2"
+    },
+    {
+      "cwd": "/work/demo",
+      "ended": "2026-12-01T10:03:06.000000000Z",
+      "git_branch": "feature/x",
+      "has_seq_end": 1,
+      "has_seq_start": 1,
+      "outcome": "done",
+      "permission_mode": "default",
+      "prompt": "fetch the release notes",
+      "prompt_source": "mcp",
+      "started": "2026-12-01T10:03:00.000000000Z",
+      "steno_job_id": null,
+      "summary": "The release notes say v2 adds health checks.",
+      "transcribed_at": null,
+      "turn_id": "RUN:t3"
+    }
+  ]
+}
