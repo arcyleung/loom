@@ -86,6 +86,35 @@ func (s *Server) stenoTranscribeHTTP(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
+// stenoBacklogHTTP serves POST /api/v1/steno/backlog: start transcribing every
+// agent in the backlog now. It returns immediately with the agents started;
+// poll /api/v1/steno/status for progress.
+func (s *Server) stenoBacklogHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	if s.Steno == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "transcribe_failed", "detail": "the stenographer is not available on this head"})
+		return
+	}
+	started, err := s.Steno.TranscribeBacklog(r.Context())
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "transcribe_failed", "detail": err.Error()})
+		return
+	}
+	agents, turns := make([]string, 0, len(started)), 0
+	for _, b := range started {
+		agents = append(agents, b.AgentID)
+		turns += b.Turns
+	}
+	out := map[string]any{"schema": "loom.steno.v1", "agents": agents, "turns": turns}
+	if len(agents) == 0 {
+		out["note"] = "nothing to start: the backlog is empty or every agent in it is already being transcribed"
+	}
+	writeJSON(w, http.StatusAccepted, out)
+}
+
 func (s *Server) mcpStenoTools() []mcpTool {
 	return []mcpTool{
 		{
