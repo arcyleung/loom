@@ -42,3 +42,23 @@ func TestStenoHTTPAndMCP(t *testing.T) {
 		t.Fatal("transcribe_now must be a write tool, steno_status a read tool")
 	}
 }
+
+func TestStenoBacklogHTTP(t *testing.T) {
+	s, h := liveLayoutServer(t)
+	if code, body := doJSON(t, h, http.MethodPost, "/api/v1/steno/backlog", `{}`); code != 400 || !strings.Contains(mustJSON(body), "not available") {
+		t.Fatalf("without a stenographer: %d %v", code, body)
+	}
+	llm := trajectory.NewFakeLLM(t)
+	steno, err := trajectory.NewStenographer(s.Events, trajectory.StenoOptions{Backend: "chat", Host: llm.Srv.URL + "/v1", Key: trajectory.TestStenoKey, Model: "m"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Steno = steno
+	code, body := doJSON(t, h, http.MethodPost, "/api/v1/steno/backlog", `{}`)
+	if code != 202 || body["turns"] != float64(0) || !strings.Contains(mustJSON(body), "nothing to start") {
+		t.Fatalf("empty backlog: %d %v", code, body)
+	}
+	if code, _ := doJSON(t, h, http.MethodGet, "/api/v1/steno/backlog", ""); code != http.StatusMethodNotAllowed {
+		t.Fatalf("GET: %d", code)
+	}
+}

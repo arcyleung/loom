@@ -972,3 +972,36 @@ func TestStenoLastSuccess(t *testing.T) {
 		t.Fatalf("after a second done job: %v vs %v", s.LastSuccessAt, first)
 	}
 }
+
+// TestStenoTranscribeBacklog: the backlog-wide trigger starts every backlog
+// agent at once (asynchronously), and a second call has nothing left to send.
+func TestStenoTranscribeBacklog(t *testing.T) {
+	ctx := context.Background()
+	off := newStenoFixture(t, StenoOptions{Off: true})
+	if _, err := off.steno.TranscribeBacklog(ctx); err == nil || !strings.Contains(err.Error(), "disabled") {
+		t.Fatalf("backlog run while switched off: %v", err)
+	}
+
+	f := newStenoFixture(t, StenoOptions{})
+	f.scan(t, blindTurn(1, "build the sdxl server", "make", "pytest -q#fail"))
+	started, err := f.steno.TranscribeBacklog(ctx)
+	if err != nil || len(started) != 1 || started[0].AgentID != f.agent || started[0].Turns != 1 {
+		t.Fatalf("started = %+v, %v", started, err)
+	}
+	f.steno.Close() // waits for the background run
+	if reqs := f.llm.requests(); len(reqs) != 1 {
+		t.Fatalf("requests = %d", len(reqs))
+	}
+	st, err := f.steno.Status(ctx)
+	if err != nil || len(st.Backlog) != 0 || st.LastBatch == nil || st.LastBatch.Cause != "backlog_now" || st.LastBatch.Jobs != 1 {
+		t.Fatalf("status after backlog run: %+v %v", st, err)
+	}
+	again, err := f.steno.TranscribeBacklog(ctx)
+	if err != nil || len(again) != 0 {
+		t.Fatalf("second run = %+v, %v", again, err)
+	}
+	f.steno.Close()
+	if reqs := f.llm.requests(); len(reqs) != 1 {
+		t.Fatalf("second run sent %d more requests", len(reqs)-1)
+	}
+}

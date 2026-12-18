@@ -248,8 +248,9 @@ type Stenographer struct {
 	lastRun   map[string]time.Time
 	lastBatch *StenoBatch
 	errs      []StenoError
-	budgetHit time.Time // UTC day the budget was found exhausted
-	secrets   []string  // every key and host configured, for redaction
+	budgetHit time.Time       // UTC day the budget was found exhausted
+	secrets   []string        // every key and host configured, for redaction
+	runCtx    context.Context // Start's context, for runs that outlive a request
 	wg        sync.WaitGroup
 }
 
@@ -338,6 +339,9 @@ func (s *Stenographer) Reconfigure(cfg settings.StenoConfig) {
 // Start runs scheduler passes every tick until ctx is done. The tick follows
 // the current interval (at most a minute).
 func (s *Stenographer) Start(ctx context.Context) {
+	s.mu.Lock()
+	s.runCtx = ctx
+	s.mu.Unlock()
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
@@ -594,6 +598,42 @@ func (s *Stenographer) TranscribeNow(ctx context.Context, agentID string, maxTur
 		return batch, jobs, nil
 	}
 	return &StenoBatch{Cause: "transcribe_now", Started: time.Now().UTC(), Finished: time.Now().UTC(), Agents: []string{}}, []StenoJob{}, nil
+}
+
+// TranscribeBacklog starts a pass right away for every agent with finished,
+// untranscribed turns, regardless of the schedule (still budget bound, and
+// limited by the configured concurrency). Agents already being transcribed are
+// skipped. It returns the agents it started without waiting for their jobs;
+// progress shows in Status (state "running", Backlog[].InFlight).
+func (s *Stenographer) TranscribeBacklog(ctx context.Context) ([]StenoBacklog, error) {
+	if rt := s.rt.Load(); !rt.active() {
+		return nil, fmt.Errorf("the stenographer is disabled: %s", rt.reason)
+	}
+	backlog, err := s.log.StenoBacklog(ctx)
+	if err != nil {
+		return nil, err
+	}
+	todo := []StenoBacklog{}
+	s.mu.Lock()
+	for _, b := range backlog {
+		if !s.busy[b.AgentID] {
+			todo = append(todo, b)
+		}
+	}
+	runCtx := s.runCtx
+	s.mu.Unlock()
+	if len(todo) == 0 {
+		return todo, nil
+	}
+	if runCtx == nil {
+		runCtx = context.Background()
+	}
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		s.runBatch(runCtx, "backlog_now", todo, 0)
+	}()
+	return todo, nil
 }
 
 func (s *Stenographer) runBatch(ctx context.Context, cause string, agents []StenoBacklog, maxTurns int) *StenoBatch {

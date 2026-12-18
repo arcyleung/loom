@@ -232,14 +232,16 @@ transcript.
 **Cadence.** Each agent with finished, untranscribed turns is transcribed once
 per `LOOM_STENOGRAPHER_EVERY` (1 hour). You can add a step trigger with
 `LOOM_STENOGRAPHER_EVERY_STEPS`, or press **transcribe now** in the Thread tab
-(`transcribe_now` over MCP). Nothing is sent when no agent has new turns.
+(`transcribe_now` over MCP) for one agent. To run the whole backlog right away,
+press **process backlog now** next to the backlog count in the Settings tab
+(`POST /api/v1/steno/backlog`). Nothing is sent when no agent has new turns.
 Consecutive turns are packed into requests of up to
 `LOOM_STENOGRAPHER_MAX_INPUT_TOKENS` (estimated as bytes ÷ 3.5). Each agent
 gets at most 6 requests per pass, and at most `LOOM_STENOGRAPHER_CONCURRENCY`
 requests are in flight across the head.
 
 **Switch.** While the stenographer is off, no scheduled pass, **transcribe
-now** or `transcribe_now` request is sent; a request already in flight
+now**, **process backlog now** or `transcribe_now` request is sent; a request already in flight
 finishes. When it is turned on, agents resume on their normal schedule:
 an agent with an earlier job is due one interval after it, and an agent
 never transcribed waits one interval from the moment the switch went on (so
@@ -440,6 +442,7 @@ $LOOM_TOKEN`.
 | `POST /api/v1/probes` | `{"agent_id", "pane_id"?, "probe"}`, `{"site_id", "probe"}` or `{"contract_id", ...}` |
 | `GET /api/v1/steno/status` | stenographer status, including `switch`, `disabled_reason` and `last_success_at` (finish time of the newest `done` job, `null` if none) |
 | `POST /api/v1/steno/transcribe` | `{"agent_id", "max_turns"?}`; waits for the jobs |
+| `POST /api/v1/steno/backlog` | starts every agent in the backlog now (skips agents already running); returns `202` with `agents` and `turns` without waiting; follow progress in `/api/v1/steno/status` |
 | `GET /api/v1/settings` | settings view, no secrets: per stenographer field its `value`, `source` (`saved`, `env`, `default`), env `default` and variable; for the key only `set`/`default_set`; `can_enable`/`enable_blocker` |
 | `PUT /api/v1/settings` | partial update `{"stenographer": {"enabled"?, "host"?, "key"?, "backend"?, "model"?, "websocket"?, "every"?, "every_steps"?, "daily_tokens"?, "concurrency"?, "max_input_tokens"?}, "reset"?: [fields], "clear_key"?: bool}`. `null` resets a field; an empty key is ignored. Invalid input changes nothing (400). |
 | `POST /api/v1/settings/steno/test` | `{"host"?, "key"?, "model"?}` (defaults: the saved values): one `GET {host}/models`, then checks the model is listed |
