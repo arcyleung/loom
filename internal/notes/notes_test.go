@@ -1,4 +1,4 @@
-package loom
+package notes
 
 import (
 	"encoding/json"
@@ -17,7 +17,7 @@ func notesStates(panes ...fleet.Pane) []fleet.SiteState {
 
 func findNote(t *testing.T, data map[string]any, id string) map[string]any {
 	t.Helper()
-	n := indexNotes(data["nodeData"].(map[string]any)).nodes[id]
+	n := IndexNotes(data["nodeData"].(map[string]any)).Nodes[id]
 	if n == nil {
 		t.Fatalf("node %q not found in %s", id, mustJSON(data))
 	}
@@ -37,7 +37,7 @@ func TestMergeNotesBuildsLiveTree(t *testing.T) {
 		fleet.Pane{Socket: sock, SessionName: "shell", PaneID: "%3"},
 	))
 	site := findNote(t, data, siteNodeID("node-a"))
-	if site["topic"] != "node A" || len(children(site)) != 1 {
+	if site["topic"] != "node A" || len(Children(site)) != 1 {
 		t.Fatalf("site node wrong: %s", mustJSON(site))
 	}
 	agent := findNote(t, data, fleet.SessionNodeID("node-a", sock, "review"))
@@ -50,7 +50,7 @@ func TestMergeNotesKeepsUserNotesAndMarksOffline(t *testing.T) {
 	sock := "/tmp/tmux-0/default"
 	review := fleet.SessionNodeID("node-a", sock, "review")
 	data := mergeNotes(nil, notesStates(fleet.Pane{Socket: sock, SessionName: "review", PaneID: "%1", Agent: "claude"}))
-	data, _ = applyNotesOperations(data, []notesOperation{{Op: "add_note", ParentID: review, Text: "line one\nline two"}})
+	data, _ = ApplyNotesOperations(data, []NotesOperation{{Op: "add_note", ParentID: review, Text: "line one\nline two"}})
 	// Round-trip through JSON like the browser's localStorage does.
 	var saved map[string]any
 	if err := json.Unmarshal([]byte(mustJSON(data)), &saved); err != nil {
@@ -59,9 +59,9 @@ func TestMergeNotesKeepsUserNotesAndMarksOffline(t *testing.T) {
 	// Users may move live nodes; the merge must not move them back.
 	root := saved["nodeData"].(map[string]any)
 	site := findNote(t, saved, siteNodeID("node-a"))
-	moved := children(site)[0]
+	moved := Children(site)[0]
 	site["children"] = []any{}
-	appendChild(root, moved.(map[string]any))
+	AppendChild(root, moved.(map[string]any))
 
 	merged := mergeNotes(saved, notesStates(
 		fleet.Pane{Socket: sock, SessionName: "review", PaneID: "%1", Agent: "codex", Tag: "now tagged"},
@@ -71,33 +71,33 @@ func TestMergeNotesKeepsUserNotesAndMarksOffline(t *testing.T) {
 	if agent["topic"] != "review · codex" || !strings.Contains(mustJSON(agent["tags"]), "now tagged") {
 		t.Fatalf("live fields not refreshed: %s", mustJSON(agent))
 	}
-	if idx := indexNotes(merged["nodeData"].(map[string]any)); idx.parents[review]["id"] != notesRootID {
+	if idx := IndexNotes(merged["nodeData"].(map[string]any)); idx.Parents[review]["id"] != NotesRootID {
 		t.Fatal("merge moved a user-positioned live node")
 	}
-	if kids := children(agent); len(kids) != 1 || kids[0].(map[string]any)["topic"] != "line one\nline two" {
+	if kids := Children(agent); len(kids) != 1 || kids[0].(map[string]any)["topic"] != "line one\nline two" {
 		t.Fatalf("user note lost: %s", mustJSON(agent))
 	}
 	findNote(t, merged, fleet.SessionNodeID("node-a", sock, "new"))
 
 	gone := mergeNotes(merged, notesStates())
 	agent = findNote(t, gone, review)
-	if agent["metadata"].(map[string]any)["live"] != false || !strings.Contains(mustJSON(agent["tags"]), "offline") || len(children(agent)) != 1 {
+	if agent["metadata"].(map[string]any)["live"] != false || !strings.Contains(mustJSON(agent["tags"]), "offline") || len(Children(agent)) != 1 {
 		t.Fatalf("vanished session should be kept and marked offline: %s", mustJSON(agent))
 	}
 }
 
 func TestApplyNotesOperations(t *testing.T) {
 	data := mergeNotes(nil, nil)
-	data, n := applyNotesOperations(data, []notesOperation{
+	data, n := ApplyNotesOperations(data, []NotesOperation{
 		{Op: "add_note", ParentID: "missing", Text: "falls back to root"},
 		{Op: "add_note", Text: "   "},
 		{Op: "delete_everything", Text: "x"},
 	})
 	root := data["nodeData"].(map[string]any)
-	if n != 1 || len(children(root)) != 1 || children(root)[0].(map[string]any)["topic"] != "falls back to root" {
+	if n != 1 || len(Children(root)) != 1 || Children(root)[0].(map[string]any)["topic"] != "falls back to root" {
 		t.Fatalf("unexpected result (%d applied): %s", n, mustJSON(data))
 	}
-	if !strings.Contains(notesOutline(data), "falls back to root") {
+	if !strings.Contains(NotesOutline(data), "falls back to root") {
 		t.Fatal("outline missing note")
 	}
 }

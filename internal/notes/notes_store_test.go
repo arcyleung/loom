@@ -1,4 +1,4 @@
-package loom
+package notes
 
 import (
 	"errors"
@@ -18,7 +18,7 @@ func TestNotesStorePersistsAndReloads(t *testing.T) {
 		t.Fatalf("fresh store: %+v", snap)
 	}
 	data := newNotesMap()
-	appendChild(data["nodeData"].(map[string]any), map[string]any{"id": "note-1", "topic": "hello"})
+	AppendChild(data["nodeData"].(map[string]any), map[string]any{"id": "note-1", "topic": "hello"})
 	snap, err := s.Put(0, data, nil)
 	if err != nil || snap.Version != 1 || !snap.HasUserData {
 		t.Fatalf("put: %+v %v", snap, err)
@@ -27,7 +27,7 @@ func TestNotesStorePersistsAndReloads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := s2.Get(); got.Version != 1 || !got.HasUserData || indexNotes(got.Data["nodeData"].(map[string]any)).nodes["note-1"] == nil {
+	if got := s2.Get(); got.Version != 1 || !got.HasUserData || IndexNotes(got.Data["nodeData"].(map[string]any)).Nodes["note-1"] == nil {
 		t.Fatalf("reload lost data: %s", mustJSON(got))
 	}
 }
@@ -55,7 +55,7 @@ func TestNotesStoreConflictOnlyForUserEdits(t *testing.T) {
 	}
 	// An MCP edit (v4) makes a save based on v3 stale.
 	if _, err := s.Update(func(d map[string]any) (bool, error) {
-		_, n := applyNotesOperations(d, []notesOperation{{Op: "add_note", Text: "from agent"}})
+		_, n := ApplyNotesOperations(d, []NotesOperation{{Op: "add_note", Text: "from agent"}})
 		return n > 0, nil
 	}); err != nil {
 		t.Fatal(err)

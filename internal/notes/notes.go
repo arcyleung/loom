@@ -1,4 +1,4 @@
-package loom
+package notes
 
 import (
 	"context"
@@ -21,18 +21,18 @@ import (
 // user-added child, so notes attached to a session stay with that session.
 
 const (
-	notesRootID   = "loom-root"
+	NotesRootID   = "loom-root"
 	liveKindSite  = "site"
 	liveKindAgent = "session"
-	maxNoteLength = 2000
+	MaxNoteLength = 2000
 )
 
 type notesCodexResult struct {
 	Reply      string           `json:"reply"`
-	Operations []notesOperation `json:"operations"`
+	Operations []NotesOperation `json:"operations"`
 }
 
-type notesOperation struct {
+type NotesOperation struct {
 	Op       string `json:"op"`
 	ParentID string `json:"parent_id,omitempty"`
 	Text     string `json:"text,omitempty"`
@@ -40,7 +40,7 @@ type notesOperation struct {
 
 func siteNodeID(siteID string) string { return "site-" + siteID }
 
-func newNoteID() string {
+func NewNoteID() string {
 	b := make([]byte, 8)
 	_, _ = rand.Read(b)
 	return "note-" + hex.EncodeToString(b)
@@ -56,7 +56,7 @@ func liveNotesNodes(states []fleet.SiteState) []liveNode {
 	var nodes []liveNode
 	for _, state := range states {
 		siteID := siteNodeID(state.Site.ID)
-		nodes = append(nodes, liveNode{id: siteID, parentID: notesRootID, fields: map[string]any{
+		nodes = append(nodes, liveNode{id: siteID, parentID: NotesRootID, fields: map[string]any{
 			"topic":    state.Site.Name,
 			"tags":     []any{map[string]any{"text": state.Status, "style": statusTagStyle(state.Status)}},
 			"metadata": map[string]any{"loom": liveKindSite, "live": true, "site_id": state.Site.ID, "host": state.Site.Address(), "port": state.Site.Port},
@@ -140,28 +140,28 @@ func contrastText(hex string) string {
 
 func newNotesMap() map[string]any {
 	return map[string]any{
-		"nodeData":  map[string]any{"id": notesRootID, "topic": "Loom", "children": []any{}},
+		"nodeData":  map[string]any{"id": NotesRootID, "topic": "Loom", "children": []any{}},
 		"direction": 2, // MindElixir.SIDE
 	}
 }
 
-// notesNodeIndex maps node IDs to nodes and their parents.
-type notesNodeIndex struct {
-	nodes   map[string]map[string]any
-	parents map[string]map[string]any
+// NotesNodeIndex maps node IDs to nodes and their parents.
+type NotesNodeIndex struct {
+	Nodes   map[string]map[string]any
+	Parents map[string]map[string]any
 }
 
-func indexNotes(root map[string]any) notesNodeIndex {
-	idx := notesNodeIndex{nodes: map[string]map[string]any{}, parents: map[string]map[string]any{}}
+func IndexNotes(root map[string]any) NotesNodeIndex {
+	idx := NotesNodeIndex{Nodes: map[string]map[string]any{}, Parents: map[string]map[string]any{}}
 	var walk func(n, parent map[string]any, depth int)
 	walk = func(n, parent map[string]any, depth int) {
 		id, _ := n["id"].(string)
-		if id == "" || depth > 64 || idx.nodes[id] != nil {
+		if id == "" || depth > 64 || idx.Nodes[id] != nil {
 			return
 		}
-		idx.nodes[id] = n
-		idx.parents[id] = parent
-		for _, c := range children(n) {
+		idx.Nodes[id] = n
+		idx.Parents[id] = parent
+		for _, c := range Children(n) {
 			if child, ok := c.(map[string]any); ok {
 				walk(child, n, depth+1)
 			}
@@ -171,13 +171,13 @@ func indexNotes(root map[string]any) notesNodeIndex {
 	return idx
 }
 
-func children(n map[string]any) []any {
+func Children(n map[string]any) []any {
 	c, _ := n["children"].([]any)
 	return c
 }
 
-func appendChild(parent, child map[string]any) {
-	parent["children"] = append(children(parent), child)
+func AppendChild(parent, child map[string]any) {
+	parent["children"] = append(Children(parent), child)
 }
 
 // mergeNotes returns saved (or a fresh map) with live site and session nodes
@@ -190,20 +190,20 @@ func mergeNotes(saved map[string]any, states []fleet.SiteState) map[string]any {
 		data = newNotesMap()
 		root = data["nodeData"].(map[string]any)
 	}
-	idx := indexNotes(root)
+	idx := IndexNotes(root)
 	live := map[string]bool{}
 	for _, ln := range liveNotesNodes(states) {
 		live[ln.id] = true
-		node := idx.nodes[ln.id]
+		node := idx.Nodes[ln.id]
 		if node == nil {
 			node = map[string]any{"id": ln.id, "children": []any{}}
-			parent := idx.nodes[ln.parentID]
+			parent := idx.Nodes[ln.parentID]
 			if parent == nil {
 				parent = root
 			}
-			appendChild(parent, node)
-			idx.nodes[ln.id] = node
-			idx.parents[ln.id] = parent
+			AppendChild(parent, node)
+			idx.Nodes[ln.id] = node
+			idx.Parents[ln.id] = parent
 		}
 		for k, v := range ln.fields {
 			if v == nil {
@@ -213,7 +213,7 @@ func mergeNotes(saved map[string]any, states []fleet.SiteState) map[string]any {
 			}
 		}
 	}
-	for id, node := range idx.nodes {
+	for id, node := range idx.Nodes {
 		meta, _ := node["metadata"].(map[string]any)
 		if meta == nil || meta["loom"] == nil || live[id] {
 			continue
@@ -225,31 +225,31 @@ func mergeNotes(saved map[string]any, states []fleet.SiteState) map[string]any {
 	return data
 }
 
-// applyNotesOperations applies assistant edits. Unknown parents fall back to
+// ApplyNotesOperations applies assistant edits. Unknown parents fall back to
 // the root so a note is never silently dropped.
-func applyNotesOperations(data map[string]any, operations []notesOperation) (map[string]any, int) {
+func ApplyNotesOperations(data map[string]any, operations []NotesOperation) (map[string]any, int) {
 	root, _ := data["nodeData"].(map[string]any)
 	if root == nil {
 		data = newNotesMap()
 		root = data["nodeData"].(map[string]any)
 	}
-	idx := indexNotes(root)
+	idx := IndexNotes(root)
 	applied := 0
 	for _, op := range operations {
 		text := strings.TrimSpace(op.Text)
 		if op.Op != "add_note" || text == "" {
 			continue
 		}
-		if r := []rune(text); len(r) > maxNoteLength {
-			text = string(r[:maxNoteLength])
+		if r := []rune(text); len(r) > MaxNoteLength {
+			text = string(r[:MaxNoteLength])
 		}
-		parent := idx.nodes[op.ParentID]
+		parent := idx.Nodes[op.ParentID]
 		if parent == nil {
 			parent = root
 		}
-		node := map[string]any{"id": newNoteID(), "topic": text}
-		appendChild(parent, node)
-		idx.nodes[node["id"].(string)] = node
+		node := map[string]any{"id": NewNoteID(), "topic": text}
+		AppendChild(parent, node)
+		idx.Nodes[node["id"].(string)] = node
 		if parent["expanded"] == false {
 			parent["expanded"] = true
 		}
@@ -258,9 +258,9 @@ func applyNotesOperations(data map[string]any, operations []notesOperation) (map
 	return data, applied
 }
 
-// notesOutline renders the map as an indented "id: topic" outline for the
+// NotesOutline renders the map as an indented "id: topic" outline for the
 // assistant prompt, so it can choose a parent_id.
-func notesOutline(data map[string]any) string {
+func NotesOutline(data map[string]any) string {
 	root, _ := data["nodeData"].(map[string]any)
 	if root == nil {
 		return ""
@@ -273,7 +273,7 @@ func notesOutline(data map[string]any) string {
 		}
 		topic, _ := n["topic"].(string)
 		fmt.Fprintf(&b, "%s- [%v] %s\n", strings.Repeat("  ", depth), n["id"], strings.ReplaceAll(topic, "\n", " / "))
-		for _, c := range children(n) {
+		for _, c := range Children(n) {
 			if child, ok := c.(map[string]any); ok {
 				walk(child, depth+1)
 			}
@@ -283,7 +283,7 @@ func notesOutline(data map[string]any) string {
 	return b.String()
 }
 
-func runCodexNotes(ctx context.Context, message string, data map[string]any) (string, []notesOperation, string, error) {
+func RunCodexNotes(ctx context.Context, message string, data map[string]any) (string, []NotesOperation, string, error) {
 	codex, err := exec.LookPath("codex")
 	if err != nil {
 		return "", nil, "", err
@@ -316,7 +316,7 @@ User request:
 
 Current mind map outline:
 
-%s`, notesRootID, message, notesOutline(data))
+%s`, NotesRootID, message, NotesOutline(data))
 	cmd := exec.CommandContext(ctx, codex, "exec", "--ephemeral", "--sandbox", "read-only", "--skip-git-repo-check", "--model", "gpt-6-sol", "-c", "model_reasoning_effort=\"low\"", "--output-schema", schemaPath, "--output-last-message", outputPath, prompt)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return "", nil, "", fmt.Errorf("codex notes: %w: %s", err, strings.TrimSpace(string(out)))
@@ -335,14 +335,14 @@ Current mind map outline:
 	return result.Reply, result.Operations, "codex", nil
 }
 
-func fallbackNotes(message string) (string, []notesOperation) {
+func FallbackNotes(message string) (string, []NotesOperation) {
 	lower := strings.ToLower(strings.TrimSpace(message))
 	if strings.HasPrefix(lower, "refresh") || strings.Contains(lower, "show connected") {
 		return "The Notes graph is kept in sync with the live Loom tree on the head. Codex was unavailable, so nothing else was changed.", nil
 	}
 	if index := strings.Index(lower, "add note:"); index >= 0 {
 		if note := strings.TrimSpace(message[index+len("add note:"):]); note != "" {
-			return "Added your note at the top level because Codex was unavailable.", []notesOperation{{Op: "add_note", Text: note}}
+			return "Added your note at the top level because Codex was unavailable.", []NotesOperation{{Op: "add_note", Text: note}}
 		}
 	}
 	return "I could not reach the local Codex CLI, so I kept the notes unchanged. Try ‘add note: …’ once Codex is available.", nil

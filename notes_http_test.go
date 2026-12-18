@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"loom/internal/event"
 	"loom/internal/fleet"
+	"loom/internal/notes"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -45,7 +46,7 @@ func TestNotesHTTPGetPutConflict(t *testing.T) {
 		t.Fatalf("PUT: %d %v", code, got)
 	}
 	_, _ = s.Notes.Update(func(d map[string]any) (bool, error) {
-		_, n := applyNotesOperations(d, []notesOperation{{Op: "add_note", Text: "agent"}})
+		_, n := notes.ApplyNotesOperations(d, []notes.NotesOperation{{Op: "add_note", Text: "agent"}})
 		return n > 0, nil
 	})
 	code, got = doJSON(t, h, http.MethodPut, "/api/v1/notes", strings.Replace(body, `"base_version":0`, `"base_version":1`, 1))

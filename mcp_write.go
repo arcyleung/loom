@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"loom/internal/event"
 	"loom/internal/fleet"
+	"loom/internal/notes"
 	"strings"
 	"time"
 )
@@ -24,30 +25,30 @@ func cleanNoteText(text string) (string, error) {
 	if text == "" {
 		return "", fmt.Errorf("text is required")
 	}
-	if r := []rune(text); len(r) > maxNoteLength {
-		return "", fmt.Errorf("text is longer than %d characters", maxNoteLength)
+	if r := []rune(text); len(r) > notes.MaxNoteLength {
+		return "", fmt.Errorf("text is longer than %d characters", notes.MaxNoteLength)
 	}
 	return text, nil
 }
 
 // editableNote returns the user note nodeID with its parent, or an error for
 // the root, live nodes and unknown ids.
-func editableNote(idx notesNodeIndex, nodeID string) (map[string]any, map[string]any, error) {
-	n := idx.nodes[nodeID]
+func editableNote(idx notes.NotesNodeIndex, nodeID string) (map[string]any, map[string]any, error) {
+	n := idx.Nodes[nodeID]
 	switch {
 	case n == nil:
 		return nil, nil, fmt.Errorf("no node %q in the Notes graph", nodeID)
-	case nodeID == notesRootID:
+	case nodeID == notes.NotesRootID:
 		return nil, nil, fmt.Errorf("the root node cannot be changed")
 	case isLiveNode(n):
 		return nil, nil, fmt.Errorf("%s is a live site/agent node managed by Loom; only user notes can be changed (add a child note instead)", nodeID)
 	}
-	return n, idx.parents[nodeID], nil
+	return n, idx.Parents[nodeID], nil
 }
 
 func removeChild(parent map[string]any, id string) {
 	kept := []any{}
-	for _, c := range children(parent) {
+	for _, c := range notes.Children(parent) {
 		if m, _ := c.(map[string]any); m != nil && m["id"] == id {
 			continue
 		}
@@ -56,14 +57,14 @@ func removeChild(parent map[string]any, id string) {
 	parent["children"] = kept
 }
 
-func (s *Server) editNotes(fn func(root map[string]any, idx notesNodeIndex) (any, error)) (any, error) {
+func (s *Server) editNotes(fn func(root map[string]any, idx notes.NotesNodeIndex) (any, error)) (any, error) {
 	var result any
 	snap, err := s.Notes.Update(func(data map[string]any) (bool, error) {
 		root, _ := data["nodeData"].(map[string]any)
 		if root == nil {
 			return false, fmt.Errorf("the Notes graph is empty")
 		}
-		r, err := fn(root, indexNotes(root))
+		r, err := fn(root, notes.IndexNotes(root))
 		if err != nil {
 			return false, err
 		}
@@ -94,13 +95,13 @@ func (s *Server) mcpWriteTools(withAgent func(map[string]any) map[string]any) []
 				if err != nil {
 					return nil, err
 				}
-				return s.editNotes(func(root map[string]any, idx notesNodeIndex) (any, error) {
-					parent := idx.nodes[a.ParentID]
+				return s.editNotes(func(root map[string]any, idx notes.NotesNodeIndex) (any, error) {
+					parent := idx.Nodes[a.ParentID]
 					if parent == nil {
 						return nil, fmt.Errorf("no node %q in the Notes graph", a.ParentID)
 					}
-					node := map[string]any{"id": newNoteID(), "topic": text}
-					appendChild(parent, node)
+					node := map[string]any{"id": notes.NewNoteID(), "topic": text}
+					notes.AppendChild(parent, node)
 					if parent["expanded"] == false {
 						parent["expanded"] = true
 					}
@@ -124,7 +125,7 @@ func (s *Server) mcpWriteTools(withAgent func(map[string]any) map[string]any) []
 				if err != nil {
 					return nil, err
 				}
-				return s.editNotes(func(_ map[string]any, idx notesNodeIndex) (any, error) {
+				return s.editNotes(func(_ map[string]any, idx notes.NotesNodeIndex) (any, error) {
 					n, _, err := editableNote(idx, a.NodeID)
 					if err != nil {
 						return nil, err
@@ -145,7 +146,7 @@ func (s *Server) mcpWriteTools(withAgent func(map[string]any) map[string]any) []
 				if err := decodeArgs(args, &a); err != nil {
 					return nil, err
 				}
-				return s.editNotes(func(_ map[string]any, idx notesNodeIndex) (any, error) {
+				return s.editNotes(func(_ map[string]any, idx notes.NotesNodeIndex) (any, error) {
 					n, parent, err := editableNote(idx, a.NodeID)
 					if err != nil {
 						return nil, err
@@ -155,7 +156,7 @@ func (s *Server) mcpWriteTools(withAgent func(map[string]any) map[string]any) []
 					var hasLive bool
 					var walk func(m map[string]any)
 					walk = func(m map[string]any) {
-						for _, c := range children(m) {
+						for _, c := range notes.Children(m) {
 							if cm, _ := c.(map[string]any); cm != nil {
 								hasLive = hasLive || isLiveNode(cm)
 								walk(cm)
@@ -183,22 +184,22 @@ func (s *Server) mcpWriteTools(withAgent func(map[string]any) map[string]any) []
 				if err := decodeArgs(args, &a); err != nil {
 					return nil, err
 				}
-				return s.editNotes(func(_ map[string]any, idx notesNodeIndex) (any, error) {
+				return s.editNotes(func(_ map[string]any, idx notes.NotesNodeIndex) (any, error) {
 					n, parent, err := editableNote(idx, a.NodeID)
 					if err != nil {
 						return nil, err
 					}
-					target := idx.nodes[a.NewParentID]
+					target := idx.Nodes[a.NewParentID]
 					if target == nil {
 						return nil, fmt.Errorf("no node %q in the Notes graph", a.NewParentID)
 					}
-					for p := target; p != nil; p = idx.parents[fmt.Sprint(p["id"])] {
+					for p := target; p != nil; p = idx.Parents[fmt.Sprint(p["id"])] {
 						if p["id"] == a.NodeID {
 							return nil, fmt.Errorf("cannot move a note under itself")
 						}
 					}
 					removeChild(parent, a.NodeID)
-					appendChild(target, n)
+					notes.AppendChild(target, n)
 					return map[string]any{"node_id": a.NodeID, "parent_id": a.NewParentID}, nil
 				})
 			},

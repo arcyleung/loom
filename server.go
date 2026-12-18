@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"loom/internal/fleet"
+	"loom/internal/notes"
 	"loom/internal/settings"
 	"net/http"
 	"os"
@@ -31,7 +32,7 @@ type Server struct {
 	Mu      sync.Mutex
 	// Notes is the head-hosted Notes graph. NewServer starts an in-memory
 	// store; main replaces it with a file-backed one before serving.
-	Notes *NotesStore
+	Notes *notes.NotesStore
 	// Events is the agent event log; nil disables it.
 	Events *EventLog
 	// Prober runs read-only probes; nil disables them.
@@ -59,7 +60,7 @@ func NewServer(manager *fleet.Manager, logger *slog.Logger) (*Server, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	notes, _ := OpenNotesStore("")
+	notes, _ := notes.OpenNotesStore("")
 	return &Server{Manager: manager, Token: token, Log: logger, Active: map[string]*terminalClient{}, Notes: notes, MCP: MCPOptions{Enabled: true, ReadOnly: true}}, nil
 }
 
@@ -410,7 +411,7 @@ func (s *Server) notes(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		snap, err := s.Notes.Put(req.BaseVersion, req.Data, s.Manager.Snapshot())
-		if errors.Is(err, ErrNotesConflict) {
+		if errors.Is(err, notes.ErrNotesConflict) {
 			resp := notesResponse(snap)
 			resp["error"] = "conflict"
 			writeJSON(w, http.StatusConflict, resp)
@@ -427,7 +428,7 @@ func (s *Server) notes(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func notesResponse(snap NotesSnapshot) map[string]any {
+func notesResponse(snap notes.NotesSnapshot) map[string]any {
 	return map[string]any{"schema": "loom.v3", "version": snap.Version, "has_user_data": snap.HasUserData, "updated_at": snap.UpdatedAt, "data": snap.Data}
 }
 
@@ -483,15 +484,15 @@ func (s *Server) notesChat(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 	defer cancel()
-	reply, ops, provider, err := runCodexNotes(ctx, req.Message, s.Notes.Get().Data)
+	reply, ops, provider, err := notes.RunCodexNotes(ctx, req.Message, s.Notes.Get().Data)
 	if err != nil {
 		s.Log.Warn("notes chat: codex unavailable, using local fallback", "error", err)
-		reply, ops = fallbackNotes(req.Message)
+		reply, ops = notes.FallbackNotes(req.Message)
 		reply += "\n\nCodex error: " + truncateRunes(err.Error(), 300)
 		provider = "local-fallback"
 	}
 	snap, err := s.Notes.Update(func(data map[string]any) (bool, error) {
-		_, n := applyNotesOperations(data, ops)
+		_, n := notes.ApplyNotesOperations(data, ops)
 		return n > 0, nil
 	})
 	if err != nil {

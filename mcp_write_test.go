@@ -4,6 +4,7 @@ import (
 	"context"
 	"loom/internal/event"
 	"loom/internal/fleet"
+	"loom/internal/notes"
 	"strings"
 	"testing"
 	"time"
@@ -22,7 +23,7 @@ func (r *sendRunner) Run(ctx context.Context, site fleet.Site, cmd string) ([]by
 func TestMCPWriteToolsRefusedWhenReadOnly(t *testing.T) {
 	s, h := liveLayoutServer(t)
 	s.MCP.ReadOnly = true
-	res := callTool(t, h, "add_note", map[string]any{"parent_id": notesRootID, "text": "x"})
+	res := callTool(t, h, "add_note", map[string]any{"parent_id": notes.NotesRootID, "text": "x"})
 	if res["isError"] != true || !strings.Contains(mustJSON(res), "MCP_READONLY") {
 		t.Fatalf("write allowed in read-only mode: %s", mustJSON(res))
 	}
@@ -47,7 +48,7 @@ func TestMCPNoteEditing(t *testing.T) {
 		t.Fatalf("note not attached: %v", got)
 	}
 	callTool(t, h, "update_note", map[string]any{"node_id": noteID, "text": "owns SDXL (port 8010)"})
-	other := callTool(t, h, "add_note", map[string]any{"parent_id": notesRootID, "text": "inbox"})["structuredContent"].(map[string]any)["result"].(map[string]any)["node_id"].(string)
+	other := callTool(t, h, "add_note", map[string]any{"parent_id": notes.NotesRootID, "text": "inbox"})["structuredContent"].(map[string]any)["result"].(map[string]any)["node_id"].(string)
 	callTool(t, h, "move_note", map[string]any{"node_id": noteID, "new_parent_id": other})
 	if res := callTool(t, h, "move_note", map[string]any{"node_id": other, "new_parent_id": noteID}); res["isError"] != true {
 		t.Fatalf("cycle allowed: %s", mustJSON(res))
@@ -55,11 +56,11 @@ func TestMCPNoteEditing(t *testing.T) {
 	if res := callTool(t, h, "update_note", map[string]any{"node_id": agentID, "text": "x"}); res["isError"] != true || !strings.Contains(mustJSON(res), "live") {
 		t.Fatalf("live node edited: %s", mustJSON(res))
 	}
-	if res := callTool(t, h, "delete_note", map[string]any{"node_id": notesRootID}); res["isError"] != true {
+	if res := callTool(t, h, "delete_note", map[string]any{"node_id": notes.NotesRootID}); res["isError"] != true {
 		t.Fatalf("root deleted: %s", mustJSON(res))
 	}
 	callTool(t, h, "delete_note", map[string]any{"node_id": other})
-	if idx := indexNotes(s.Notes.Get().Data["nodeData"].(map[string]any)); idx.nodes[other] != nil || idx.nodes[noteID] != nil {
+	if idx := notes.IndexNotes(s.Notes.Get().Data["nodeData"].(map[string]any)); idx.Nodes[other] != nil || idx.Nodes[noteID] != nil {
 		t.Fatal("delete did not remove the subtree")
 	}
 }

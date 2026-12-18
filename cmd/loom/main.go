@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"loom/internal/event"
 	"loom/internal/fleet"
+	"loom/internal/notes"
 	"loom/internal/settings"
 	"net/http"
 	"os"
@@ -59,7 +60,7 @@ func main() {
 	} else {
 		logger.Warn("no --data-dir / LOOM_DATA_DIR set; the Notes graph and event log are not persisted")
 	}
-	notes, err := loom.OpenNotesStore(notesPath)
+	notes, err := notes.OpenNotesStore(notesPath)
 	if err != nil {
 		logger.Error("notes store initialization failed", "error", err)
 		os.Exit(2)

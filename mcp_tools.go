@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"loom/internal/event"
 	"loom/internal/fleet"
+	"loom/internal/notes"
 	"loom/internal/redact"
 	"sort"
 	"strings"
@@ -104,11 +105,11 @@ func userNotes(data map[string]any, nodeID string) []string {
 	if root == nil {
 		return nil
 	}
-	node := indexNotes(root).nodes[nodeID]
+	node := notes.IndexNotes(root).Nodes[nodeID]
 	var out []string
 	var walk func(n map[string]any, depth int)
 	walk = func(n map[string]any, depth int) {
-		for _, c := range children(n) {
+		for _, c := range notes.Children(n) {
 			child, _ := c.(map[string]any)
 			if child == nil || len(out) >= 20 {
 				continue
@@ -342,7 +343,7 @@ func (s *Server) toolGetGraph(_ context.Context, _ *mcpCall, args json.RawMessag
 	if a.Format == "json" {
 		return map[string]any{"version": snap.Version, "data": snap.Data}, nil
 	}
-	return map[string]any{"version": snap.Version, "outline": notesOutline(snap.Data)}, nil
+	return map[string]any{"version": snap.Version, "outline": notes.NotesOutline(snap.Data)}, nil
 }
 
 func (s *Server) toolSearchNotes(ctx context.Context, _ *mcpCall, args json.RawMessage) (any, error) {
@@ -357,14 +358,14 @@ func (s *Server) toolSearchNotes(ctx context.Context, _ *mcpCall, args json.RawM
 		return nil, err
 	}
 	root, _ := s.Notes.Get().Data["nodeData"].(map[string]any)
-	idx := indexNotes(root)
+	idx := notes.IndexNotes(root)
 	type nodeHit struct {
 		ID    string `json:"id"`
 		Topic string `json:"topic"`
 	}
 	nodes := []nodeHit{}
 	for _, id := range res.Nodes {
-		topic, _ := idx.nodes[id]["topic"].(string)
+		topic, _ := idx.Nodes[id]["topic"].(string)
 		nodes = append(nodes, nodeHit{id, topic})
 	}
 	return map[string]any{"nodes": nodes, "log_hits": res.LogHits}, nil

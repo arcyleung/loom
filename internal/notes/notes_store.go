@@ -1,4 +1,4 @@
-package loom
+package notes
 
 import (
 	"bytes"

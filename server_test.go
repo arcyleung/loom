@@ -2,6 +2,7 @@ package loom
 
 import (
 	"context"
+	"encoding/json"
 	"loom/internal/fleet"
 	"os"
 	"os/exec"
@@ -220,4 +221,9 @@ type localShellRunner struct{}
 
 func (localShellRunner) Run(ctx context.Context, _ fleet.Site, cmd string) ([]byte, error) {
 	return exec.CommandContext(ctx, "sh", "-c", cmd).Output()
+}
+
+func mustJSON(v any) string {
+	b, _ := json.Marshal(v)
+	return string(b)
 }

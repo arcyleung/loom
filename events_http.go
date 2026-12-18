@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"loom/internal/event"
+	"loom/internal/notes"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -194,7 +195,7 @@ func (s *Server) searchNotes(ctx context.Context, q string, logLimit int) (notes
 				res.Nodes = append(res.Nodes, id)
 			}
 		}
-		for _, c := range children(n) {
+		for _, c := range notes.Children(n) {
 			child, _ := c.(map[string]any)
 			walk(child, depth+1)
 		}
