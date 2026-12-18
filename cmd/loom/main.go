@@ -30,21 +30,26 @@ func main() {
 		os.Exit(2)
 	}
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
-	manager, err := loom.NewManager(cfg, loom.ManagerOptions{})
+	var server *loom.Server
+	manager, err := loom.NewManager(cfg, loom.ManagerOptions{OnEvents: func(events []loom.Event) {
+		if server != nil {
+			server.RecordEvents(events)
+		}
+	}})
 	if err != nil {
 		logger.Error("manager initialization failed", "error", err)
 		os.Exit(2)
 	}
-	server, err := loom.NewServer(manager, logger)
+	server, err = loom.NewServer(manager, logger)
 	if err != nil {
 		logger.Error("server initialization failed", "error", err)
 		os.Exit(2)
 	}
-	notesPath := ""
+	notesPath, eventsPath := "", ""
 	if *dataDir != "" {
-		notesPath = filepath.Join(*dataDir, "notes.json")
+		notesPath, eventsPath = filepath.Join(*dataDir, "notes.json"), filepath.Join(*dataDir, "events.db")
 	} else {
-		logger.Warn("no --data-dir / LOOM_DATA_DIR set; the Notes graph is kept in memory only")
+		logger.Warn("no --data-dir / LOOM_DATA_DIR set; the Notes graph and event log are not persisted")
 	}
 	notes, err := loom.OpenNotesStore(notesPath)
 	if err != nil {
@@ -52,6 +57,13 @@ func main() {
 		os.Exit(2)
 	}
 	server.Notes = notes
+	events, err := loom.OpenEventLog(eventsPath)
+	if err != nil {
+		logger.Error("event log initialization failed", "error", err)
+		os.Exit(2)
+	}
+	defer events.Close()
+	server.Events = events
 	logger.Info("loom login token generated", "token", server.Token, "login", "http://"+*listen+"/login", "listen", *listen)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
