@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"time"
 )
@@ -49,7 +50,8 @@ CREATE TABLE IF NOT EXISTS turns (
   git_branch      TEXT NOT NULL DEFAULT '',
   permission_mode TEXT NOT NULL DEFAULT '',
   transcribed_at  TEXT,
-  steno_job_id    TEXT
+  steno_job_id    TEXT,
+  spool_start     INTEGER
 );
 CREATE INDEX IF NOT EXISTS turns_run ON turns(run_id, started);
 CREATE INDEX IF NOT EXISTS turns_transcribed ON turns(transcribed_at);
@@ -80,6 +82,46 @@ CREATE TABLE IF NOT EXISTS effects (
 CREATE INDEX IF NOT EXISTS effects_kind ON effects(kind, basename, seq);
 CREATE INDEX IF NOT EXISTS effects_target ON effects(target);
 `
+
+// trajectoryMigrations add columns that later steps introduced to databases
+// created before them (CREATE TABLE IF NOT EXISTS does not alter tables).
+var trajectoryMigrations = []struct{ table, column, decl string }{
+	{"turns", "spool_start", "INTEGER"},
+	{"contracts", "text", "TEXT NOT NULL DEFAULT ''"},
+}
+
+// trajectoryIndexes run after the migrations, since they may use new columns.
+const trajectoryIndexes = `
+CREATE INDEX IF NOT EXISTS effects_step ON effects(step_id);
+CREATE INDEX IF NOT EXISTS effects_ts ON effects(ts);
+`
+
+func migrateColumns(db *sql.DB) error {
+	for _, m := range trajectoryMigrations {
+		rows, err := db.Query(`SELECT name FROM pragma_table_info(?)`, m.table)
+		if err != nil {
+			return err
+		}
+		found := false
+		for rows.Next() {
+			var name string
+			if err := rows.Scan(&name); err != nil {
+				rows.Close()
+				return err
+			}
+			found = found || name == m.column
+		}
+		rows.Close()
+		if found {
+			continue
+		}
+		if _, err := db.Exec(`ALTER TABLE ` + m.table + ` ADD COLUMN ` + m.column + ` ` + m.decl); err != nil {
+			return fmt.Errorf("add %s.%s: %w", m.table, m.column, err)
+		}
+	}
+	_, err := db.Exec(trajectoryIndexes)
+	return err
+}
 
 // Run is one transcript being (or having been) ingested.
 type Run struct {
@@ -225,8 +267,8 @@ func applyTrajOps(ctx context.Context, tx *sql.Tx, ins *eventInserter, run *Run,
 			if err != nil {
 				return n, err
 			}
-			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO turns (turn_id, run_id, seq_start, started, prompt, prompt_source, outcome, cwd, git_branch, permission_mode) VALUES (?,?,?,?,?,?,?,?,?,?)`,
-				t.ID, run.RunID, seq, formatTS(tsOrNow(t.Started)), t.Prompt, src, OutcomeRunning, t.CWD, t.GitBranch, t.PermissionMode); err != nil {
+			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO turns (turn_id, run_id, seq_start, started, prompt, prompt_source, outcome, cwd, git_branch, permission_mode, spool_start) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+				t.ID, run.RunID, seq, formatTS(tsOrNow(t.Started)), t.Prompt, src, OutcomeRunning, t.CWD, t.GitBranch, t.PermissionMode, t.SpoolStart); err != nil {
 				return n, err
 			}
 		case EventTurnEnd:

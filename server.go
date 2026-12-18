@@ -34,6 +34,8 @@ type Server struct {
 	Events *EventLog
 	// Prober runs read-only probes; nil disables them.
 	Prober *Prober
+	// Steno is the stenographer; nil when LOOM_STENOGRAPHER_HOST is unset.
+	Steno *Stenographer
 	// MCP configures the /mcp endpoint.
 	MCP         MCPOptions
 	mcpSessions mcpSessions
@@ -73,6 +75,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/v1/contracts/", s.contractByID)
 	mux.HandleFunc("/api/v1/checks", s.checks)
 	mux.HandleFunc("/api/v1/probes", s.probes)
+	mux.HandleFunc("/api/v1/turns", s.turns)
+	mux.HandleFunc("/api/v1/turns/", s.turnByID)
+	mux.HandleFunc("/api/v1/artifacts", s.artifacts)
+	mux.HandleFunc("/api/v1/steno/status", s.stenoStatusHTTP)
+	mux.HandleFunc("/api/v1/steno/transcribe", s.stenoTranscribeHTTP)
 	mux.HandleFunc("/mcp", s.mcp)
 	mux.HandleFunc("/api/v1/terminal", s.terminal)
 	mux.Handle("/static/", staticHandler())

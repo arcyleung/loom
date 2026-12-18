@@ -21,9 +21,13 @@ const clauseHelp = `Clause vocabulary (JSON object with one key): {"file_written
 	`process_running "<pgrep -f regex>", git_head ["<repo>", "<sha>"], git_clean "<repo>", http_ok "http://127.0.0.1:<port>/..." (loopback only). ` +
 	`Relative paths and $cwd resolve against the agent's cwd. Effect kinds: file_write, file_edit, exec, git_commit, git_push, fetch.`
 
-const scopeHelp = `scope/kind: step+expects (scope_ref = step_id), turn+pre|post (scope_ref = turn_id; pre may only use branch_is), ` +
-	`agent|site|global + invariant|post (scope_ref = agent_id, site id, or empty for global). Invariants are checked on every new step as it is ingested ` +
-	`and may use file_unchanged, writes_within, no_command, max_effects or probe (probes run periodically per agent). ` +
+const scopeHelp = `Design-by-contract kinds: input (what it consumes), output (what it should produce), pre (must hold before), post (must hold after), ` +
+	`invariant (must hold throughout), error (anticipated error conditions and how they should surface). ` +
+	`scope/kind: turn (scope_ref = turn_id) and step (scope_ref = step_id) take all six (steps also the legacy expects); ` +
+	`agent|site|global take invariant|post (scope_ref = agent_id, site id, or empty for global). ` +
+	`Each contract has text (one-line statement) and/or clause; without a clause it is descriptive and never checked. ` +
+	`pre and input clauses may only use branch_is; outputs and errors are judged like postconditions (errors: no probe). ` +
+	`Invariants are checked on every new step as it is ingested and may use file_unchanged, writes_within, no_command, max_effects or probe (probe invariants only at agent/site/global scope; they run periodically per agent). ` +
 	`Agent/site/global post contracts apply to every matching turn that ends after they were created.`
 
 // writeErr maps validation and lookup errors to HTTP statuses.
@@ -127,6 +131,7 @@ func (s *Server) contractByID(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Action string          `json:"action"`
 			Clause json.RawMessage `json:"clause"`
+			Text   *string         `json:"text"`
 			Note   *string         `json:"note"`
 			By     string          `json:"by"`
 		}
@@ -136,7 +141,7 @@ func (s *Server) contractByID(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_json", "detail": err.Error()})
 			return
 		}
-		c, err := s.Events.ReviewContract(r.Context(), id, req.Action, req.Clause, req.Note, HumanAuthor(req.By))
+		c, err := s.Events.ReviewContractEdit(r.Context(), id, req.Action, ContractEdit{Clause: req.Clause, Text: req.Text, Note: req.Note}, HumanAuthor(req.By))
 		if err != nil {
 			writeContractErr(w, err)
 			return
@@ -247,11 +252,12 @@ func (s *Server) mcpContractTools() []mcpTool {
 		{
 			name: "set_contract", title: "Set contract", write: true,
 			description: "Add a human-authored contract clause that Loom's deterministic checker evaluates against agents' recorded effects and read-only probes. Human contracts are never overwritten by the stenographer. " + scopeHelp + " " + clauseHelp,
-			schema: objSchema([]string{"scope", "kind", "clause"}, map[string]any{
+			schema: objSchema([]string{"scope", "kind"}, map[string]any{
 				"scope":     map[string]any{"type": "string", "enum": []string{ScopeStep, ScopeTurn, ScopeAgent, ScopeSite, ScopeGlobal}},
 				"scope_ref": strProp("step_id, turn_id, agent_id or site id; empty for global"),
-				"kind":      map[string]any{"type": "string", "enum": []string{KindPre, KindPost, KindExpects, KindInvariant}},
-				"clause":    clauseProp("one clause object, e.g. {\"no_command\": \"git push --force\"}"),
+				"kind":      map[string]any{"type": "string", "enum": []string{KindInput, KindOutput, KindPre, KindPost, KindInvariant, KindError, KindExpects}},
+				"text":      strProp("one-line human-readable statement (required when there is no clause)"),
+				"clause":    clauseProp("optional clause object, e.g. {\"no_command\": \"git push --force\"}; omit for a descriptive item"),
 				"note":      strProp("optional short explanation"),
 			}),
 			handler: func(ctx context.Context, call *mcpCall, args json.RawMessage) (any, error) {
@@ -275,11 +281,12 @@ func (s *Server) mcpContractTools() []mcpTool {
 		},
 		{
 			name: "review_contract", title: "Review contract", write: true,
-			description: "Accept, reject or edit a contract (typically one the stenographer inferred). Reviewed contracts are never replaced by later stenographer passes; rejected ones are no longer checked. Inferred invariants are only enforced once accepted. edit replaces the clause (same scope and kind) and/or the note. " + clauseHelp,
+			description: "Accept, reject or edit a contract (typically one the stenographer inferred). Reviewed contracts are never replaced by later stenographer passes; rejected ones are no longer checked. Inferred invariants are only enforced once accepted. edit replaces the clause (same scope and kind; null makes it descriptive), the text and/or the note. " + clauseHelp,
 			schema: objSchema([]string{"contract_id", "action"}, map[string]any{
 				"contract_id": strProp("contract id (c-...)"),
 				"action":      map[string]any{"type": "string", "enum": []string{ReviewAccept, ReviewReject, ReviewEdit}},
-				"clause":      clauseProp("new clause for edit"),
+				"clause":      map[string]any{"type": []string{"object", "null"}, "description": "new clause for edit (null makes the contract descriptive)"},
+				"text":        strProp("new statement for edit"),
 				"note":        strProp("new note for edit"),
 			}),
 			handler: func(ctx context.Context, call *mcpCall, args json.RawMessage) (any, error) {
@@ -290,12 +297,13 @@ func (s *Server) mcpContractTools() []mcpTool {
 					ContractID string          `json:"contract_id"`
 					Action     string          `json:"action"`
 					Clause     json.RawMessage `json:"clause"`
+					Text       *string         `json:"text"`
 					Note       *string         `json:"note"`
 				}
 				if err := decodeArgs(args, &a); err != nil {
 					return nil, err
 				}
-				c, err := s.Events.ReviewContract(ctx, a.ContractID, a.Action, a.Clause, a.Note, mcpAuthor(call))
+				c, err := s.Events.ReviewContractEdit(ctx, a.ContractID, a.Action, ContractEdit{Clause: a.Clause, Text: a.Text, Note: a.Note}, mcpAuthor(call))
 				if err != nil {
 					if errors.Is(err, ErrNotFound) {
 						return nil, fmt.Errorf("no contract %q", a.ContractID)

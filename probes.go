@@ -621,12 +621,13 @@ func (p *Prober) retryDelay() time.Duration { return max(p.opts.Tick, time.Minut
 
 func (p *Prober) dueJobs(ctx context.Context, now time.Time) ([]probeJob, error) {
 	var jobs []probeJob
-	// Postconditions (turn, step and standing post contracts) of ended turns.
+	// Postconditions and outputs (turn, step and standing post contracts)
+	// of ended turns.
 	rows, err := p.log.r.QueryContext(ctx, `SELECT ch.agent_id, ch.site_id, ch.turn_id, ch.attempts, ch.checked_at, t.cwd, `+prefixCols("c.", contractColumns)+`
 		FROM checks ch JOIN contracts c USING (contract_id) JOIN turns t ON t.turn_id = ch.turn_id
-		WHERE ch.result = ? AND ch.turn_id <> '' AND t.ended IS NOT NULL AND c.kind IN (?, ?) AND c.status <> ?
-		  AND json_extract(c.clause, '$.probe') IS NOT NULL AND ch.attempts < ?`,
-		ResultUnknown, KindPost, KindExpects, StatusRejected, probeMaxAttempts)
+		WHERE ch.result = ? AND ch.turn_id <> '' AND t.ended IS NOT NULL AND c.kind IN (?, ?, ?) AND c.status <> ?
+		  AND c.clause LIKE '{"probe":%' AND ch.attempts < ?`,
+		ResultUnknown, KindPost, KindExpects, KindOutput, StatusRejected, probeMaxAttempts)
 	if err != nil {
 		return nil, err
 	}
@@ -687,7 +688,7 @@ func (p *Prober) dueJobs(ctx context.Context, now time.Time) ([]probeJob, error)
 
 // activeProbeInvariants lists enforced invariants whose clause is a probe.
 func (l *EventLog) activeProbeInvariants(ctx context.Context) ([]Contract, error) {
-	rows, err := l.r.QueryContext(ctx, `SELECT `+contractColumns+` FROM contracts WHERE kind = ? AND status IN (?, ?) AND json_extract(clause, '$.probe') IS NOT NULL`, KindInvariant, StatusAccepted, StatusEdited)
+	rows, err := l.r.QueryContext(ctx, `SELECT `+contractColumns+` FROM contracts WHERE kind = ? AND status IN (?, ?) AND clause LIKE '{"probe":%'`, KindInvariant, StatusAccepted, StatusEdited)
 	if err != nil {
 		return nil, err
 	}

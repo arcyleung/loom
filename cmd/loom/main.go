@@ -77,19 +77,46 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	manager.Start(ctx)
+	var spool *loom.Spool
 	if *ingestEnabled {
 		spoolDir := ""
 		if *dataDir != "" {
 			spoolDir = filepath.Join(*dataDir, "raw")
 		}
-		ingestor, err := loom.NewIngestor(manager, events, loom.IngestOptions{SpoolDir: spoolDir, MaxBytes: envInt64("LOOM_INGEST_MAX_BYTES", 0), Redact: envBool("LOOM_REDACT", true), Logger: logger, Notify: server.NotifyNotes})
+		rawMax := envInt64("LOOM_RAW_MAX_MB", 256) << 20
+		if rawMax <= 0 {
+			rawMax = -1
+		}
+		ingestor, err := loom.NewIngestor(manager, events, loom.IngestOptions{SpoolDir: spoolDir, MaxBytes: envInt64("LOOM_INGEST_MAX_BYTES", 0), RawMaxBytes: rawMax, Redact: envBool("LOOM_REDACT", true), Logger: logger, Notify: server.NotifyNotes})
 		if err != nil {
 			logger.Error("ingest initialization failed", "error", err)
 			os.Exit(2)
 		}
+		spool = ingestor.Spool()
 		ingestor.Start(ctx)
 		defer ingestor.Close()
 		logger.Info("transcript ingest enabled", "spool", spoolDir)
+	}
+	stenoOpts, stenoOn, err := loom.StenoOptionsFromEnv(os.Getenv)
+	if err != nil {
+		logger.Error("stenographer configuration error", "error", err)
+		os.Exit(2)
+	}
+	if stenoOn {
+		stenoOpts.Spool, stenoOpts.Logger, stenoOpts.Notify = spool, logger, server.NotifyNotes
+		steno, err := loom.NewStenographer(events, stenoOpts)
+		if err != nil {
+			// Not fatal: the rest of Loom works without contract inference.
+			logger.Error("stenographer disabled", "error", err)
+		} else {
+			server.Steno = steno
+			steno.Start(ctx)
+			defer steno.Close()
+			st, _ := steno.Status(ctx)
+			logger.Info("stenographer enabled", "backend", st.Backend, "model", st.Model, "every", st.Every, "every_steps", st.EverySteps, "daily_tokens", st.DailyTokens)
+		}
+	} else {
+		logger.Info("stenographer disabled (LOOM_STENOGRAPHER_HOST not set)")
 	}
 	if envBool("LOOM_PROBES", true) {
 		prober := loom.NewProber(manager, events, loom.ProberOptions{Every: envDuration("LOOM_PROBE_EVERY", 0), Concurrency: int(envInt64("LOOM_PROBE_CONCURRENCY", 0)), Logger: logger, Notify: server.NotifyNotes})
