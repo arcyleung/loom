@@ -100,3 +100,24 @@ func TestApplyNotesOperations(t *testing.T) {
 		t.Fatal("outline missing note")
 	}
 }
+
+func TestMergeNotesShowsAgentCWD(t *testing.T) {
+	sock := "/tmp/tmux-0/default"
+	data := mergeNotes(nil, notesStates(
+		Pane{Socket: sock, SessionName: "0", PaneID: "%2", Agent: "claude", CWD: "/shared/sdxl", Title: "SDXL inference server deployment"},
+		Pane{Socket: sock, SessionName: "multi", PaneID: "%4", Agent: "claude", CWD: "/a"},
+		Pane{Socket: sock, SessionName: "multi", PaneID: "%5", Agent: "codex", CWD: "/b"},
+	))
+	agent := findNote(t, data, sessionNodeID("node-a", sock, "0"))
+	if agent["topic"] != "0 · claude\n/shared/sdxl" {
+		t.Fatalf("topic = %q", agent["topic"])
+	}
+	meta := agent["metadata"].(map[string]any)
+	if meta["site_id"] != "node-a" || !strings.Contains(mustJSON(meta["panes"]), `"title":"SDXL inference server deployment"`) {
+		t.Fatalf("metadata wrong: %s", mustJSON(meta))
+	}
+	multi := findNote(t, data, sessionNodeID("node-a", sock, "multi"))
+	if multi["topic"] != "multi · claude\nclaude /a\ncodex /b" {
+		t.Fatalf("multi topic = %q", multi["topic"])
+	}
+}

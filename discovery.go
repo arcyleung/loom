@@ -4,16 +4,19 @@ import (
 	"context"
 	"fmt"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 const discoveryScript = `set -eu
 uid=$(id -u)
 sep='|'
-for root in "${TMUX_TMPDIR:-/tmp}/tmux-$uid" "/tmp/tmux-$uid"; do find "$root" -maxdepth 2 -type s -print 2>/dev/null | while IFS= read -r sock; do [ -n "$sock" ] || continue; tmux -S "$sock" has-session 2>/dev/null || continue; printf 'SOCKET\t%s\n' "$sock"; tmux -S "$sock" list-panes -a -F "PANE${sep}#{session_id}${sep}#{session_name}${sep}#{window_id}${sep}#{window_name}${sep}#{pane_id}${sep}#{pane_pid}${sep}#{pane_current_command}${sep}#{@loom_color}${sep}#{@loom_tag}" 2>/dev/null || true; done; done
+printf 'HOST\t%s\n' "$(hostname 2>/dev/null || true)"
+for root in "${TMUX_TMPDIR:-/tmp}/tmux-$uid" "/tmp/tmux-$uid"; do find "$root" -maxdepth 2 -type s -print 2>/dev/null | while IFS= read -r sock; do [ -n "$sock" ] || continue; tmux -S "$sock" has-session 2>/dev/null || continue; printf 'SOCKET\t%s\n' "$sock"; tmux -S "$sock" list-panes -a -F "PANE${sep}#{session_id}${sep}#{session_name}${sep}#{window_id}${sep}#{window_name}${sep}#{pane_id}${sep}#{pane_pid}${sep}#{pane_current_command}${sep}#{@loom_color}${sep}#{@loom_tag}" 2>/dev/null || true; tmux -S "$sock" list-panes -a -F "TITLE${sep}#{pane_id}${sep}#{pane_title}" 2>/dev/null || true; tmux -S "$sock" list-panes -a -F "CWD${sep}#{pane_id}${sep}#{pane_current_path}" 2>/dev/null || true; done; done
 ps -eo pid=,ppid=,comm= 2>/dev/null | awk '{print "PROC\t"$1"\t"$2"\t"$3}'
 `
 
@@ -64,18 +67,24 @@ type Process struct {
 }
 
 type Pane struct {
-	Socket         string    `json:"socket"`
-	SessionID      string    `json:"session_id"`
-	SessionName    string    `json:"session_name"`
-	WindowID       string    `json:"window_id"`
-	WindowName     string    `json:"window_name"`
-	PaneID         string    `json:"pane_id"`
-	PanePID        int       `json:"pane_pid"`
-	CurrentCommand string    `json:"current_command"`
-	Agent          string    `json:"agent,omitempty"`
-	Color          string    `json:"color,omitempty"`
-	Tag            string    `json:"tag,omitempty"`
-	ObservedAt     time.Time `json:"observed_at"`
+	Socket         string `json:"socket"`
+	SessionID      string `json:"session_id"`
+	SessionName    string `json:"session_name"`
+	WindowID       string `json:"window_id"`
+	WindowName     string `json:"window_name"`
+	PaneID         string `json:"pane_id"`
+	PanePID        int    `json:"pane_pid"`
+	CurrentCommand string `json:"current_command"`
+	Agent          string `json:"agent,omitempty"`
+	Color          string `json:"color,omitempty"`
+	Tag            string `json:"tag,omitempty"`
+	// CWD is the working directory of the pane's foreground process.
+	CWD string `json:"cwd,omitempty"`
+	// Title is the agent-supplied pane title (Claude Code sets it to a short
+	// task summary). Empty when it is tmux's default (the hostname) or merely
+	// mirrors the Loom tag.
+	Title      string    `json:"title,omitempty"`
+	ObservedAt time.Time `json:"observed_at"`
 }
 
 type Discovery struct {
@@ -97,6 +106,9 @@ func parseDiscovery(output string) (Discovery, error) {
 	seenPanes := map[string]bool{}
 	processes := map[int]Process{}
 	currentSocket := ""
+	hostname := ""
+	titles := map[string]string{}
+	cwds := map[string]string{}
 	for _, line := range strings.Split(output, "\n") {
 		if line == "" {
 			continue
@@ -122,8 +134,26 @@ func parseDiscovery(output string) (Discovery, error) {
 			d.Panes = append(d.Panes, Pane{Socket: currentSocket, SessionID: fields[1], SessionName: fields[2], WindowID: fields[3], WindowName: fields[4], PaneID: fields[5], PanePID: pid, CurrentCommand: fields[7], Agent: recognizedAgent(fields[7]), Color: validColorOrEmpty(fields[8]), Tag: fields[9], ObservedAt: time.Now().UTC()})
 			continue
 		}
+		// TITLE and CWD records keep their free-text value last so it may
+		// contain the separator; they are separate records for that reason.
+		if rest, ok := strings.CutPrefix(line, "TITLE|"); ok {
+			if id, v, ok := strings.Cut(rest, "|"); ok {
+				titles[currentSocket+"\x00"+id] = v
+			}
+			continue
+		}
+		if rest, ok := strings.CutPrefix(line, "CWD|"); ok {
+			if id, v, ok := strings.Cut(rest, "|"); ok {
+				cwds[currentSocket+"\x00"+id] = v
+			}
+			continue
+		}
 		fields := strings.Split(line, "\t")
 		switch fields[0] {
+		case "HOST":
+			if len(fields) == 2 {
+				hostname = strings.TrimSpace(fields[1])
+			}
 		case "SOCKET":
 			if len(fields) != 2 || fields[1] == "" {
 				return Discovery{}, fmt.Errorf("invalid socket record")
@@ -143,6 +173,11 @@ func parseDiscovery(output string) (Discovery, error) {
 				processes[pid] = Process{PID: pid, PPID: ppid, Comm: fields[3]}
 			}
 		}
+	}
+	for i := range d.Panes {
+		key := d.Panes[i].Socket + "\x00" + d.Panes[i].PaneID
+		d.Panes[i].CWD = cwds[key]
+		d.Panes[i].Title = cleanPaneTitle(titles[key], hostname, d.Panes[i].Tag, d.Panes[i].CWD)
 	}
 	for i := range d.Panes {
 		seen := map[int]bool{}
@@ -171,4 +206,20 @@ func recognizedAgent(command string) string {
 	default:
 		return ""
 	}
+}
+
+// cleanPaneTitle strips the status glyphs agents prefix to their titles
+// (Claude Code uses a spinner or "✳") and drops titles that carry no
+// information: tmux's default (the hostname), a copy of the Loom tag, and the
+// working directory's base name (Codex's default title).
+func cleanPaneTitle(title, hostname, tag, cwd string) string {
+	title = strings.TrimSpace(title)
+	title = strings.TrimLeftFunc(title, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	})
+	title = strings.TrimSpace(title)
+	if title == "" || (hostname != "" && title == hostname) || (tag != "" && title == strings.TrimSpace(tag)) || (cwd != "" && title == path.Base(cwd)) {
+		return ""
+	}
+	return title
 }

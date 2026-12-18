@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -21,6 +22,7 @@ func main() {
 	}
 	configPath := flag.String("config", "./hosts.yaml", "path to structured hosts YAML (example: --config ./hosts.yaml)")
 	listen := flag.String("listen", "0.0.0.0:4567", "HTTP listen address")
+	dataDir := flag.String("data-dir", os.Getenv("LOOM_DATA_DIR"), "directory for the Notes graph and agent log (env LOOM_DATA_DIR; empty keeps them in memory)")
 	flag.Parse()
 	cfg, err := loom.LoadConfig(*configPath)
 	if err != nil {
@@ -38,10 +40,23 @@ func main() {
 		logger.Error("server initialization failed", "error", err)
 		os.Exit(2)
 	}
+	notesPath := ""
+	if *dataDir != "" {
+		notesPath = filepath.Join(*dataDir, "notes.json")
+	} else {
+		logger.Warn("no --data-dir / LOOM_DATA_DIR set; the Notes graph is kept in memory only")
+	}
+	notes, err := loom.OpenNotesStore(notesPath)
+	if err != nil {
+		logger.Error("notes store initialization failed", "error", err)
+		os.Exit(2)
+	}
+	server.Notes = notes
 	logger.Info("loom login token generated", "token", server.Token, "login", "http://"+*listen+"/login", "listen", *listen)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	manager.Start(ctx)
+	go server.Run(ctx)
 	httpServer := &http.Server{Addr: *listen, Handler: server.Handler(), ReadHeaderTimeout: 5 * time.Second}
 	go func() {
 		<-ctx.Done()

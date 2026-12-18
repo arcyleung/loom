@@ -64,22 +64,47 @@ func liveNotesNodes(states []SiteState) []liveNode {
 		nodes = append(nodes, liveNode{id: siteID, parentID: notesRootID, fields: map[string]any{
 			"topic":    state.Site.Name,
 			"tags":     []any{map[string]any{"text": state.Status, "style": statusTagStyle(state.Status)}},
-			"metadata": map[string]any{"loom": liveKindSite, "live": true},
+			"metadata": map[string]any{"loom": liveKindSite, "live": true, "site_id": state.Site.ID, "host": state.Site.Address(), "port": state.Site.Port},
 		}})
-		seen := map[string]bool{}
+		// Group agent panes by session, keeping discovery order.
+		var order []string
+		sessions := map[string][]Pane{}
 		for _, pane := range state.Discovery.Panes {
 			if pane.Agent == "" {
 				continue
 			}
 			id := sessionNodeID(state.Site.ID, pane.Socket, pane.SessionName)
-			if seen[id] {
-				continue
+			if sessions[id] == nil {
+				order = append(order, id)
 			}
-			seen[id] = true
+			sessions[id] = append(sessions[id], pane)
+		}
+		for _, id := range order {
+			panes := sessions[id]
+			first := panes[0]
+			lines := []string{first.SessionName + " · " + first.Agent}
+			seenLine := map[string]bool{}
+			var metaPanes []any
+			for _, p := range panes {
+				line := p.CWD
+				if len(panes) > 1 {
+					line = p.Agent + " " + p.CWD
+				}
+				if p.CWD != "" && !seenLine[line] {
+					seenLine[line] = true
+					lines = append(lines, line)
+				}
+				metaPanes = append(metaPanes, map[string]any{"pane_id": p.PaneID, "agent": p.Agent, "cwd": p.CWD, "title": p.Title, "tag": p.Tag})
+			}
 			fields := map[string]any{
-				"topic":    pane.SessionName + " · " + pane.Agent,
-				"metadata": map[string]any{"loom": liveKindAgent, "live": true},
+				"topic": strings.Join(lines, "\n"),
+				"metadata": map[string]any{
+					"loom": liveKindAgent, "live": true,
+					"site_id": state.Site.ID, "host": state.Site.Address(), "port": state.Site.Port,
+					"session": first.SessionName, "panes": metaPanes,
+				},
 			}
+			pane := first
 			var tags []any
 			if pane.Tag != "" {
 				tag := map[string]any{"text": pane.Tag}
@@ -263,7 +288,7 @@ func notesOutline(data map[string]any) string {
 	return b.String()
 }
 
-func runCodexNotes(ctx context.Context, message string, data map[string]any) (string, map[string]any, string, error) {
+func runCodexNotes(ctx context.Context, message string, data map[string]any) (string, []notesOperation, string, error) {
 	codex, err := exec.LookPath("codex")
 	if err != nil {
 		return "", nil, "", err
@@ -312,20 +337,18 @@ Current mind map outline:
 	if strings.TrimSpace(result.Reply) == "" {
 		result.Reply = "Updated the notes."
 	}
-	updated, _ := applyNotesOperations(data, result.Operations)
-	return result.Reply, updated, "codex", nil
+	return result.Reply, result.Operations, "codex", nil
 }
 
-func fallbackNotes(message string, data map[string]any) (string, map[string]any) {
+func fallbackNotes(message string) (string, []notesOperation) {
 	lower := strings.ToLower(strings.TrimSpace(message))
 	if strings.HasPrefix(lower, "refresh") || strings.Contains(lower, "show connected") {
-		return "Refreshed the notes from the current Loom tree. Codex was unavailable, so this was applied locally.", data
+		return "The Notes graph is kept in sync with the live Loom tree on the head. Codex was unavailable, so nothing else was changed.", nil
 	}
 	if index := strings.Index(lower, "add note:"); index >= 0 {
 		if note := strings.TrimSpace(message[index+len("add note:"):]); note != "" {
-			updated, _ := applyNotesOperations(data, []notesOperation{{Op: "add_note", Text: note}})
-			return "Added your note at the top level because Codex was unavailable.", updated
+			return "Added your note at the top level because Codex was unavailable.", []notesOperation{{Op: "add_note", Text: note}}
 		}
 	}
-	return "I could not reach the local Codex CLI, so I kept the notes unchanged. Try ‘refresh’ or ‘add note: …’ once Codex is available.", data
+	return "I could not reach the local Codex CLI, so I kept the notes unchanged. Try ‘add note: …’ once Codex is available.", nil
 }

@@ -41,3 +41,29 @@ func TestParseDiscoveryPaneTags(t *testing.T) {
 		t.Fatalf("invalid color should be dropped: %#v", got)
 	}
 }
+
+func TestParseDiscoveryTitleAndCWD(t *testing.T) {
+	output := "HOST\tgx10-0fd3\n" +
+		"SOCKET\t/tmp/tmux-0/default\n" +
+		"PANE|$0|0|@0|main|%0|100|claude\n" +
+		"PANE|$0|0|@0|main|%1|101|codex|#22c55e|auth\n" +
+		"PANE|$0|0|@0|main|%2|102|bash\n" +
+		"TITLE|%0|✳ SDXL inference | server\n" +
+		"TITLE|%1|auth\n" +
+		"TITLE|%2|gx10-0fd3\n" +
+		"CWD|%0|/shared/a|b dir\n" +
+		"CWD|%1|/home/bmc\n"
+	d, err := parseDiscovery(output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := d.Panes[0]; got.Title != "SDXL inference | server" || got.CWD != "/shared/a|b dir" {
+		t.Fatalf("title/cwd not parsed: %#v", got)
+	}
+	if got := d.Panes[1]; got.Title != "" || got.CWD != "/home/bmc" {
+		t.Fatalf("title mirroring tag should be dropped: %#v", got)
+	}
+	if got := d.Panes[2]; got.Title != "" || got.CWD != "" {
+		t.Fatalf("hostname title should be dropped: %#v", got)
+	}
+}
