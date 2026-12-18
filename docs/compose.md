@@ -73,14 +73,22 @@ in the Notes tab and open its **Thread** tab, or open the **Timeline** tab, to
 browse them.
 
 The stenographer, which infers a design-by-contract record for each finished
-turn with an LLM (blind to the turn's results), is off until you set its
-endpoint in `.env`:
+turn with an LLM (blind to the turn's results), is **off by default**, so a
+fresh deployment spends no tokens. Configure it in the UI's **Settings** tab:
+enter the endpoint's host and API key, press **test connection** (one
+`GET /models`, no tokens), save, and flip the master switch. Changes apply
+without a restart and are kept in `/data/settings.json` (mode `0600`). The API
+key is write-only: the UI only shows whether one is set.
+
+`.env` can provide defaults, which saved settings override:
 
 ```bash
 LOOM_STENOGRAPHER_HOST=https://llm.example.invalid/v1
 LOOM_STENOGRAPHER_KEY=...
-# chat is much cheaper; codex (the default) adds about 10k tokens per call.
+# chat (the default) is much cheaper; codex adds about 10k tokens per call.
 LOOM_STENOGRAPHER_BACKEND=chat
+# Start with the switch on (default false).
+LOOM_STENOGRAPHER_ENABLED=true
 ```
 
 Compose passes every `LOOM_INGEST*`, `LOOM_REDACT`, `LOOM_RAW_MAX_MB`,

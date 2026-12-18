@@ -237,8 +237,8 @@ func marshalCompact(v any) []byte {
 // as bytes / 3.5), splitting only at turn boundaries. A single turn that is
 // too large on its own is sent with its later steps omitted. The run title
 // is sent once per turn as a native hint.
-func (s *Stenographer) window(c stenoContextData, turns []stenoTurn) (stenoWindow, []stenoTurn) {
-	limit := int(float64(s.opts.MaxInputTokens) * stenoBytesPerToken)
+func (s *Stenographer) window(c stenoContextData, turns []stenoTurn, maxInputTokens int) (stenoWindow, []stenoTurn) {
+	limit := int(float64(maxInputTokens) * stenoBytesPerToken)
 	payload := stenoPayload{Agent: c.agent, HumanInvariants: c.rules, PreviousTurn: c.prev, Turns: []stenoPayloadTurn{}}
 	base := len(c.system) + len(marshalCompact(payload))
 	used := base

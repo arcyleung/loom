@@ -66,7 +66,7 @@ Read (always available):
 | `get_turn` | One turn in full: prompt, observed preconditions, outcome and the agent's final message, each step with its effects, and the design-by-contract record of the turn and of each step with check results and evidence. `prev_turn_id`/`next_turn_id` navigate the run. |
 | `list_artifacts` | Effects (file writes/edits, commands, commits, pushes, fetches) newest first, with the agent, turn and step that produced them. `path` takes a path or glob, so *"who last touched serve.sh"* is `path=serve.sh, limit=1`. |
 | `list_violations` | Failed checks, newest first, with the contract, reason and `evidence_seq` |
-| `steno_status` | Stenographer state, tokens used today vs the daily budget, last batch, backlog per agent, recent jobs and errors |
+| `steno_status` | Stenographer state, the master switch and why it is disabled (`switch`, `disabled_reason`), `last_success_at` (finish time of the newest successful job, `null` if none), tokens used today vs the daily budget, last batch, backlog per agent, recent jobs and errors. Never the host or API key. |
 | `run_probe` | Run one allowlisted read-only probe now (file exists/sha256, port listening, process running, git HEAD/clean, loopback HTTP), or re-run a probe contract by `contract_id`. Read-only, so it is available with `MCP_READONLY=true`. |
 
 Write (only with `MCP_READONLY=false`):
@@ -79,7 +79,12 @@ Write (only with `MCP_READONLY=false`):
 | `ask_agent` | Send a prompt, wait for the agent's turn to finish (default 60s, max 600s), and return the new output. On timeout it returns `still_working`. |
 | `set_contract` | Add a human contract item: `scope` (`turn`, `step`, `agent`, `site`, `global`), `scope_ref`, `kind` (`input`, `output`, `pre`, `post`, `invariant`, `error`), `text` and/or `clause`. Human items are never overwritten by the stenographer. |
 | `review_contract` | `accept`, `reject` or `edit` a contract (typically one the stenographer inferred). `edit` replaces `text`, `clause` (`null` makes it descriptive) and/or `note`. Inferred invariants are only enforced once accepted. |
-| `transcribe_now` | Run a stenographer pass for one agent now (`agent_id`, optional `max_turns`) instead of waiting for the hourly schedule. Still bound by the daily token budget; waits for the result. |
+| `transcribe_now` | Run a stenographer pass for one agent now (`agent_id`, optional `max_turns`) instead of waiting for the hourly schedule. Still bound by the daily token budget; refused while the stenographer is off; waits for the result. |
+
+Head settings (the stenographer's master switch, endpoint and API key) can
+**not** be read in full or changed over MCP, even with `MCP_READONLY=false`.
+They are changed only by a human in the UI's Settings tab (the authenticated
+`/api/v1/settings` HTTP API); `steno_status` shows their non-secret state.
 
 `agent_id` is the agent's node id in the Notes graph (`agent-<hex>`), so
 notes, events and tools all refer to the same agent.
@@ -136,6 +141,8 @@ Transcript ingest, the checker, probes and the stenographer add more event
 kinds: `turn_start`, `turn_end`, `step`, `artifact` (source `transcript`),
 `violation` and `contract` (source `checker`), `probe`, `transcribed` and
 `raw_discarded` (source `stenographer`), `raw_dropped` and `transcript_mapping`.
+A settings change in the UI is logged as `settings` (source `ui`) with the
+names of the changed fields and the switch, never their values.
 
 HTTP: `GET /api/v1/events?agent_id=&site_id=&kind=&repo=&q=&after=&before=&since=&until=&limit=&order=`,
 `GET /api/v1/events/stats?agent_id=|site_id=`, `GET /api/v1/notes/search?q=`.

@@ -38,6 +38,7 @@ const (
 	EventSessionStart  = "session_start"
 	EventSessionEnd    = "session_end"
 	EventSiteStatus    = "site_status"
+	EventSettings      = "settings"
 	maxEventTextLength = 8 << 10
 )
 

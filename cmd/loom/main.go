@@ -97,26 +97,37 @@ func main() {
 		defer ingestor.Close()
 		logger.Info("transcript ingest enabled", "spool", spoolDir)
 	}
-	stenoOpts, stenoOn, err := loom.StenoOptionsFromEnv(os.Getenv)
+	// Stenographer: LOOM_STENOGRAPHER_* are defaults, overridden by the
+	// settings saved from the UI ($LOOM_DATA_DIR/settings.json). It runs
+	// only while its master switch is on (LOOM_STENOGRAPHER_ENABLED, default
+	// false) and reconfigures itself when the settings change.
+	stenoEnv, err := loom.StenoEnvFromGetenv(os.Getenv)
 	if err != nil {
 		logger.Error("stenographer configuration error", "error", err)
 		os.Exit(2)
 	}
-	if stenoOn {
-		stenoOpts.Spool, stenoOpts.Logger, stenoOpts.Notify = spool, logger, server.NotifyNotes
-		steno, err := loom.NewStenographer(events, stenoOpts)
-		if err != nil {
-			// Not fatal: the rest of Loom works without contract inference.
-			logger.Error("stenographer disabled", "error", err)
-		} else {
-			server.Steno = steno
-			steno.Start(ctx)
-			defer steno.Close()
-			st, _ := steno.Status(ctx)
-			logger.Info("stenographer enabled", "backend", st.Backend, "model", st.Model, "every", st.Every, "every_steps", st.EverySteps, "daily_tokens", st.DailyTokens)
-		}
-	} else {
-		logger.Info("stenographer disabled (LOOM_STENOGRAPHER_HOST not set)")
+	settingsPath := ""
+	if *dataDir != "" {
+		settingsPath = filepath.Join(*dataDir, "settings.json")
+	}
+	settings, err := loom.OpenSettingsStore(settingsPath, stenoEnv)
+	if err != nil {
+		logger.Error("settings initialization failed", "error", err)
+		os.Exit(2)
+	}
+	server.Settings = settings
+	steno, err := loom.NewStenographer(events, loom.StenoOptions{Off: true, Spool: spool, Logger: logger, Notify: server.NotifyNotes})
+	if err != nil {
+		logger.Error("stenographer initialization failed", "error", err)
+		os.Exit(2)
+	}
+	steno.Reconfigure(settings.StenoConfig())
+	settings.OnStenoChange(steno.Reconfigure)
+	server.Steno = steno
+	steno.Start(ctx)
+	defer steno.Close()
+	if st, err := steno.Status(ctx); err == nil {
+		logger.Info("stenographer configured", "enabled", st.Enabled, "switch", st.Switch, "reason", st.DisabledReason, "backend", st.Backend, "model", st.Model, "every", st.Every, "every_steps", st.EverySteps, "daily_tokens", st.DailyTokens)
 	}
 	if envBool("LOOM_PROBES", true) {
 		prober := loom.NewProber(manager, events, loom.ProberOptions{Every: envDuration("LOOM_PROBE_EVERY", 0), Concurrency: int(envInt64("LOOM_PROBE_CONCURRENCY", 0)), Logger: logger, Notify: server.NotifyNotes})

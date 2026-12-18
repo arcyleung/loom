@@ -356,8 +356,14 @@ func (m *Manager) reconcileForwardsLocked(state *SiteState) {
 	for _, remote := range state.Discovery.Sockets {
 		key := state.Site.ID + "\x00" + remote
 		wanted[key] = true
-		if _, ok := m.forwards[key]; ok {
-			continue
+		if existing, ok := m.forwards[key]; ok {
+			// A forward whose ssh process exited (network drop, remote
+			// reboot) must be restarted; otherwise terminal attach keeps
+			// failing with forward_failed until Loom itself restarts.
+			if existing.Status != "error" {
+				continue
+			}
+			m.stopForwardLocked(key, existing)
 		}
 		f := &Forward{SiteID: state.Site.ID, RemoteSocket: remote, LocalSocket: m.localSocket(state.Site.ID, remote), Status: "connecting"}
 		m.forwards[key] = f
