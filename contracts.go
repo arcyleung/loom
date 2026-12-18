@@ -769,3 +769,10 @@ func sortedKeys(m map[string]int) []string {
 	sort.Strings(out)
 	return out
 }
+
+const clauseHelp = `Clause vocabulary (JSON object with one key): {"file_written": "<path or glob>"}, {"file_unchanged": "<path or glob>"}, ` +
+	`{"writes_within": "<dir, $cwd allowed>"}, {"command_ran": "<substring>"}, {"command_succeeds": "<substring>"}, ` +
+	`{"no_command": "<substring or /regex/>"}, {"min_effects": {"git_commit": 1}}, {"max_effects": {"git_push": 0}}, {"branch_is": "main"}, ` +
+	`{"probe": {...}} with one of file_exists "<path>", file_sha256 ["<path>", "<sha256>"], port_listening {"port": 8010, "addr": "127.0.0.1"}, ` +
+	`process_running "<pgrep -f regex>", git_head ["<repo>", "<sha>"], git_clean "<repo>", http_ok "http://127.0.0.1:<port>/..." (loopback only). ` +
+	`Relative paths and $cwd resolve against the agent's cwd. Effect kinds: file_write, file_edit, exec, git_commit, git_push, fetch.`

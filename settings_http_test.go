@@ -10,11 +10,9 @@ import (
 	"loom/internal/settings"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
 const testSavedKey = "sk-saved-settings-key-fedcba9876543210"
@@ -36,155 +34,6 @@ func rawRequest(t *testing.T, h http.Handler, method, path, body string) (int, s
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	return rec.Code, rec.Body.String()
-}
-
-// settingsFixture wires a stenographer to a settings store like main does.
-func settingsFixture(t *testing.T, f *stenoFixture) *settings.SettingsStore {
-	t.Helper()
-	env, _ := settings.StenoEnvFromGetenv(func(string) string { return "" })
-	st, err := settings.OpenSettingsStore(filepath.Join(t.TempDir(), "settings.json"), env)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := patchJSON(t, st, fmt.Sprintf(`{"stenographer":{"host":%q,"key":%q,"model":"test-model"}}`, f.llm.srv.URL+"/v1", testStenoKey)); err != nil {
-		t.Fatal(err)
-	}
-	f.steno.Reconfigure(st.StenoConfig())
-	st.OnStenoChange(f.steno.Reconfigure)
-	return st
-}
-
-func TestStenoSwitchStopsAndResumes(t *testing.T) {
-	ctx := context.Background()
-	f := newStenoFixture(t, StenoOptions{Every: time.Hour})
-	st := settingsFixture(t, f) // switch off (the env default)
-	f.scan(t, blindTurn(1, "build", "make"))
-	f.steno.started = time.Now().Add(-2 * time.Hour)
-	if b, err := f.steno.Pass(ctx); b != nil || err != nil {
-		t.Fatalf("pass while off: %+v %v", b, err)
-	}
-	if _, _, err := f.steno.TranscribeNow(ctx, f.agent, 0); err == nil || !strings.Contains(err.Error(), "switched off") {
-		t.Fatalf("transcribe_now while off: %v", err)
-	}
-	if s, _ := f.steno.Status(ctx); s.Enabled || s.Switch || s.State != "disabled" || s.DisabledReason != "switched off in Settings" || s.Backlog[0].NextDue != nil {
-		t.Fatalf("status while off: %+v", s)
-	}
-	if len(f.llm.requests()) != 0 {
-		t.Fatal("backend called while off")
-	}
-	// On: the schedule restarts from now, so the agent waits one interval.
-	if _, err := patchJSON(t, st, `{"stenographer":{"enabled":true}}`); err != nil {
-		t.Fatal(err)
-	}
-	if s, _ := f.steno.Status(ctx); !s.Enabled || !s.Switch || s.State != "idle" {
-		t.Fatalf("status when on: %+v", s)
-	}
-	if b, _ := f.steno.Pass(ctx); b != nil {
-		t.Fatal("fired immediately on resume")
-	}
-	f.steno.mu.Lock()
-	f.steno.started = time.Now().Add(-61 * time.Minute)
-	f.steno.mu.Unlock()
-	if b, _ := f.steno.Pass(ctx); b == nil || b.Jobs != 1 {
-		t.Fatalf("pass after resume: %+v", b)
-	}
-	// Off again: nothing more is sent, even when due.
-	f.scan(t, blindTurn(2, "again", "make"))
-	if _, err := patchJSON(t, st, `{"stenographer":{"enabled":false}}`); err != nil {
-		t.Fatal(err)
-	}
-	f.steno.mu.Lock()
-	f.steno.lastRun[f.agent] = time.Now().Add(-3 * time.Hour)
-	f.steno.mu.Unlock()
-	if b, _ := f.steno.Pass(ctx); b != nil || len(f.llm.requests()) != 1 {
-		t.Fatalf("sent while off: %+v %d", b, len(f.llm.requests()))
-	}
-	// The budget keeps counting today's tokens across the toggle.
-	if s, _ := f.steno.Status(ctx); s.TokensToday != 1500 {
-		t.Fatalf("tokens today = %d", s.TokensToday)
-	}
-}
-
-func TestStenoReconfigureNextPass(t *testing.T) {
-	ctx := context.Background()
-	f := newStenoFixture(t, StenoOptions{})
-	st := settingsFixture(t, f)
-	if _, err := patchJSON(t, st, `{"stenographer":{"enabled":true}}`); err != nil {
-		t.Fatal(err)
-	}
-	f.scan(t, blindTurn(1, "one", "make"))
-	f.scan(t, blindTurn(2, "two", "make"))
-	f.scan(t, blindTurn(3, "three", "make"))
-	if b, _, err := f.steno.TranscribeNow(ctx, f.agent, 1); err != nil || b.Jobs != 1 {
-		t.Fatalf("first: %+v %v", b, err)
-	}
-	// New host and model: the next request goes to the new endpoint.
-	llm2 := newFakeLLM(t)
-	if _, err := patchJSON(t, st, fmt.Sprintf(`{"stenographer":{"host":%q,"model":"model-2","daily_tokens":50000}}`, llm2.srv.URL+"/v1")); err != nil {
-		t.Fatal(err)
-	}
-	_, jobs, err := f.steno.TranscribeNow(ctx, f.agent, 1)
-	if err != nil || len(jobs) != 1 || jobs[0].Model != "model-2" || jobs[0].Status != JobDone {
-		t.Fatalf("second: %+v %v", jobs, err)
-	}
-	if len(f.llm.requests()) != 1 || len(llm2.requests()) != 1 || !strings.Contains(llm2.requests()[0], `"model":"model-2"`) {
-		t.Fatalf("requests: old %d new %d", len(f.llm.requests()), len(llm2.requests()))
-	}
-	if s, _ := f.steno.Status(ctx); s.Model != "model-2" || s.DailyTokens != 50000 || s.TokensToday != 3000 {
-		t.Fatalf("status: %+v", s)
-	}
-	// Backend: codex without an executable disables with a reason; with one
-	// it becomes the backend of the next job.
-	lookPathOrig := lookPath
-	lookPath = func(string) (string, error) { return "", os.ErrNotExist }
-	defer func() { lookPath = lookPathOrig }()
-	if _, err := patchJSON(t, st, `{"stenographer":{"backend":"codex"}}`); err != nil {
-		t.Fatal(err)
-	}
-	if s, _ := f.steno.Status(ctx); s.Enabled || !s.Switch || !strings.Contains(s.DisabledReason, "codex") || s.Backend != "codex" {
-		t.Fatalf("codex without executable: %+v", s)
-	}
-	lookPath = func(string) (string, error) { return "/bin/false", nil }
-	if _, err := patchJSON(t, st, `{"stenographer":{"websocket":false}}`); err != nil {
-		t.Fatal(err)
-	}
-	if rt := f.steno.rt.Load(); !rt.active() || rt.backend.name() != "codex" || rt.backend.(*codexBackend).websocket {
-		t.Fatalf("codex runtime: %+v", rt)
-	}
-	if _, err := patchJSON(t, st, `{"reset":["backend","websocket"]}`); err != nil || f.steno.rt.Load().backend.name() != "chat" {
-		t.Fatalf("back to chat: %v", err)
-	}
-}
-
-func TestStenoLastSuccess(t *testing.T) {
-	ctx := context.Background()
-	f := newStenoFixture(t, StenoOptions{})
-	if s, _ := f.steno.Status(ctx); s.LastSuccessAt != nil || !strings.Contains(mustJSON(s), `"last_success_at":null`) {
-		t.Fatalf("never: %+v", s.LastSuccessAt)
-	}
-	f.scan(t, blindTurn(1, "one", "make"))
-	f.scan(t, blindTurn(2, "two", "make"))
-	f.scan(t, blindTurn(3, "three", "make"))
-	if b, _, _ := f.steno.TranscribeNow(ctx, f.agent, 1); b.Jobs != 1 {
-		t.Fatal("first job")
-	}
-	s, _ := f.steno.Status(ctx)
-	first := s.LastSuccessAt
-	if first == nil || time.Since(*first) > time.Minute || s.RecentJobs[0].Finished == nil || !s.RecentJobs[0].Finished.Equal(*first) {
-		t.Fatalf("after a done job: %v %+v", first, s.RecentJobs)
-	}
-	// A failed job does not move it; a later done job does.
-	f.llm.status = http.StatusTooManyRequests
-	time.Sleep(5 * time.Millisecond)
-	_, _, _ = f.steno.TranscribeNow(ctx, f.agent, 1)
-	if s, _ := f.steno.Status(ctx); !s.LastSuccessAt.Equal(*first) || s.RecentJobs[0].Status != JobError {
-		t.Fatalf("after an error: %v", s.LastSuccessAt)
-	}
-	f.llm.status = 0
-	_, _, _ = f.steno.TranscribeNow(ctx, f.agent, 1)
-	if s, _ := f.steno.Status(ctx); s.LastSuccessAt == nil || !s.LastSuccessAt.After(*first) {
-		t.Fatalf("after a second done job: %v vs %v", s.LastSuccessAt, first)
-	}
 }
 
 // fakeModels serves GET /v1/models for the connection test.
@@ -290,7 +139,7 @@ func TestSettingsHTTPAndMCP(t *testing.T) {
 	if _, err := s.Settings.Update(settings.SettingsPatch{Stenographer: map[string]json.RawMessage{"key": json.RawMessage(`"sk-second-key-0000"`)}}); err != nil {
 		t.Fatal(err)
 	}
-	steno.recordError("agent-1", "job-1", fmt.Errorf("upstream echoed %s and sk-second-key-0000 at %s/chat/completions", testSavedKey, llm.srv.URL+"/v1"))
+	steno.RecordError("agent-1", "job-1", fmt.Errorf("upstream echoed %s and sk-second-key-0000 at %s/chat/completions", testSavedKey, llm.srv.URL+"/v1"))
 	st, _ := steno.Status(context.Background())
 	if e := mustJSON(st.Errors); strings.Contains(e, "sk-second-key-0000") || strings.Contains(e, llm.srv.URL) || !strings.Contains(e, "stenographer host") {
 		t.Fatalf("errors not redacted: %s", e)
