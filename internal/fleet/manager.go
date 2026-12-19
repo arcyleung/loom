@@ -510,7 +510,7 @@ func (m *Manager) Spawn(ctx context.Context, siteID string, req SpawnRequest) er
 
 func allowedAgent(command string) bool {
 	switch command {
-	case "claude", "codex", "opencode", "codeagentcli":
+	case "claude", "codex", "grok", "agy", "opencode", "codeagentcli":
 		return true
 	default:
 		return false

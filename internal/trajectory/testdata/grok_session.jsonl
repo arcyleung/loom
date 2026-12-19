@@ -1,0 +1,14 @@
+{"timestamp":1797651460,"method":"session/update","params":{"update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"write ok to out.txt and commit"},"_meta":{"promptIndex":0}}}}
+{"timestamp":1797651461,"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Doing it."}}}}
+{"timestamp":1797651462,"method":"session/update","params":{"update":{"sessionUpdate":"tool_call","toolCallId":"call-1","title":"search_replace","rawInput":{"file_path":"/work/out.txt","old_string":"","new_string":"ok\n"}}}}
+{"timestamp":1797651462,"method":"session/update","params":{"update":{"sessionUpdate":"tool_call","toolCallId":"call-2","title":"run_terminal_command","rawInput":{"command":"git commit -am ok","description":"commit"}}}}
+{"timestamp":1797651463,"method":"session/update","params":{"update":{"sessionUpdate":"tool_call_update","toolCallId":"call-1","status":"completed","rawOutput":{"type":"SearchReplace"}}}}
+{"timestamp":1797651464,"method":"session/update","params":{"update":{"sessionUpdate":"tool_call_update","toolCallId":"call-2","status":"completed","rawOutput":{"type":"Bash","exit_code":0,"output_for_prompt":"exit: 0\n[main 1a2b3c4] ok\n"}}}}
+{"timestamp":1797651465,"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Committed."}}}}
+{"timestamp":1797651465,"method":"_x.ai/session/update","params":{"update":{"sessionUpdate":"turn_completed","stop_reason":"end_turn"}}}
+{"timestamp":1797651470,"method":"session/update","params":{"update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"run the failing test"},"_meta":{"promptIndex":1}}}}
+{"timestamp":1797651471,"method":"session/update","params":{"update":{"sessionUpdate":"tool_call","toolCallId":"call-3","title":"run_terminal_command","rawInput":{"command":"false"}}}}
+{"timestamp":1797651472,"method":"session/update","params":{"update":{"sessionUpdate":"tool_call_update","toolCallId":"call-3","status":"completed","rawOutput":{"type":"Bash","exit_code":1,"output_for_prompt":"exit: 1\n"}}}}
+{"timestamp":1797651473,"method":"_x.ai/session/update","params":{"update":{"sessionUpdate":"turn_completed","stop_reason":"cancelled"}}}
+{"type":"partial"
+

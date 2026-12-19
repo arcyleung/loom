@@ -207,7 +207,13 @@ func (i *Ingestor) Mappings() []PaneMapping {
 	return out
 }
 
-func transcriptAgent(agent string) bool { return agent == "claude" || agent == "codex" }
+func transcriptAgent(agent string) bool {
+	switch agent {
+	case "claude", "codex", "grok", "agy":
+		return true
+	}
+	return false
+}
 
 func newRunID(siteID, path string, inode uint64) string {
 	h := sha256.Sum256([]byte(fmt.Sprintf("%s\x00%s\x00%d\x00%d", siteID, path, inode, time.Now().UnixNano())))
@@ -407,6 +413,12 @@ func (i *Ingestor) applyChunk(ctx context.Context, site fleet.Site, c fileChunk,
 		}
 		run = &Run{RunID: newRunID(site.ID, c.Path, c.Inode), SiteID: site.ID, AgentKind: sm.res.Agent, Path: c.Path, Inode: c.Inode, Mapping: "exact", Started: now}
 		isNew = true
+		if sm.res.CWD != "" {
+			// grok and agy transcripts do not record the working directory.
+			if b, err := json.Marshal(parseState{CWD: sm.res.CWD}); err == nil {
+				run.ParseState = string(b)
+			}
+		}
 	}
 	if mapped {
 		run.AgentID, run.PaneKey, run.SessionID = sm.agentID, sm.paneKey, sm.res.SessionID
