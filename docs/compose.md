@@ -33,6 +33,14 @@ image. On hosts without a private proxy CA, omit `LOOM_CA_CERT`. If the proxy
 re-signs traffic with more than one CA (for example a corporate CA plus a
 "Squid SSL Bump" CA), put all of them in that one file.
 
+## Serve Loom under a URL path
+
+If a reverse proxy publishes Loom under `/loom`, set `LOOM_HTTP_ROOT=/loom`
+in `.env` and run `docker compose up -d` to apply the setting. Use the same
+path as the proxy mount, for example Tailscale Funnel's `--set-path=/loom`.
+Open `https://<proxy-host>/loom` to sign in. The public health and MCP paths
+are then `/loom/api/v1/health` and `/loom/mcp`.
+
 ## Notes chat (Codex)
 
 The image bundles the Codex CLI (pinned in the `Dockerfile` by version and

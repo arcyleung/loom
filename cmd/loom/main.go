@@ -32,6 +32,7 @@ func main() {
 	mcpEnabled := flag.Bool("mcp", envBool("LOOM_MCP", true), "serve the MCP endpoint at /mcp (env LOOM_MCP)")
 	ingestEnabled := flag.Bool("ingest", envBool("LOOM_INGEST", true), "tail agent transcripts into runs/turns/steps/effects (env LOOM_INGEST)")
 	mcpReadOnly := flag.Bool("mcp-readonly", envBool("MCP_READONLY", true), "MCP clients may only read; set false to allow note edits and sending prompts to agents (env MCP_READONLY)")
+	profileInterval := flag.Duration("profile-interval", envInterval("LOOM_PROFILE_INTERVAL", 5*time.Minute), "how often to sample each node's resources; 0 disables (env LOOM_PROFILE_INTERVAL)")
 	flag.Parse()
 	cfg, err := fleet.LoadConfig(*configPath)
 	if err != nil {
@@ -40,7 +41,11 @@ func main() {
 	}
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	var srv *server.Server
-	manager, err := fleet.NewManager(cfg, fleet.ManagerOptions{OnEvents: func(events []event.Event) {
+	manager, err := fleet.NewManager(cfg, fleet.ManagerOptions{ProfileInterval: *profileInterval, OnSample: func(sample fleet.Sample) {
+		if srv != nil {
+			srv.RecordSample(sample)
+		}
+	}, OnEvents: func(events []event.Event) {
 		if srv != nil {
 			srv.RecordEvents(events)
 		}
@@ -73,11 +78,12 @@ func main() {
 	}
 	defer events.Close()
 	srv.Events = events
+	srv.SampleRetention = envInterval("LOOM_PROFILE_RETENTION", 30*24*time.Hour)
 	srv.MCP = server.MCPOptions{Enabled: *mcpEnabled, ReadOnly: *mcpReadOnly}
 	if *mcpEnabled {
-		logger.Info("mcp endpoint enabled", "path", "/mcp", "readonly", *mcpReadOnly)
+		logger.Info("mcp endpoint enabled", "path", srv.HTTPPath("/mcp"), "readonly", *mcpReadOnly)
 	}
-	logger.Info("loom login token generated", "token", srv.Token, "login", "http://"+*listen+"/login", "listen", *listen)
+	logger.Info("loom login token generated", "token", srv.Token, "login", "http://"+*listen+srv.HTTPPath("/login"), "listen", *listen)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	manager.Start(ctx)
@@ -183,4 +189,19 @@ func envBool(name string, def bool) bool {
 	default:
 		return def
 	}
+}
+
+// envInterval is envDuration where 0 is a meaningful value (disabled) and a
+// malformed value is an error.
+func envInterval(name string, def time.Duration) time.Duration {
+	v := strings.TrimSpace(os.Getenv(name))
+	if v == "" {
+		return def
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil || d < 0 {
+		fmt.Fprintf(os.Stderr, "config error: %s must be a duration such as 5m, got %q\n", name, v)
+		os.Exit(2)
+	}
+	return d
 }

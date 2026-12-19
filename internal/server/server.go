@@ -16,6 +16,8 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -47,9 +49,21 @@ type Server struct {
 	// MCP configures the /mcp endpoint.
 	MCP         MCPOptions
 	mcpSessions mcpSessions
+	httpRoot    string
+	// SampleRetention bounds how long resource samples and health events are
+	// kept; zero keeps them forever.
+	SampleRetention time.Duration
+	healthMu        sync.RWMutex
+	siteHealth      map[string]siteHealth
 }
 
+var httpRootPattern = regexp.MustCompile(`^(/[A-Za-z0-9._~-]+)+$`)
+
 func NewServer(manager *fleet.Manager, logger *slog.Logger) (*Server, error) {
+	root := strings.TrimSuffix(strings.TrimSpace(os.Getenv("LOOM_HTTP_ROOT")), "/")
+	if root != "" && (!httpRootPattern.MatchString(root) || path.Clean(root) != root) {
+		return nil, fmt.Errorf("LOOM_HTTP_ROOT must be an absolute URL path, got %q", root)
+	}
 	token := strings.TrimSpace(os.Getenv("LOOM_TOKEN"))
 	if token == "" {
 		tokenBytes := make([]byte, 32)
@@ -62,7 +76,12 @@ func NewServer(manager *fleet.Manager, logger *slog.Logger) (*Server, error) {
 		logger = slog.Default()
 	}
 	notes, _ := notes.OpenNotesStore("")
-	return &Server{Manager: manager, Token: token, Log: logger, Active: map[string]*terminalClient{}, Notes: notes, MCP: MCPOptions{Enabled: true, ReadOnly: true}}, nil
+	return &Server{Manager: manager, Token: token, Log: logger, Active: map[string]*terminalClient{}, Notes: notes, MCP: MCPOptions{Enabled: true, ReadOnly: true}, httpRoot: root}, nil
+}
+
+// HTTPPath returns the public URL path for an absolute Loom route.
+func (s *Server) HTTPPath(route string) string {
+	return s.httpRoot + route
 }
 
 func (s *Server) Handler() http.Handler {
@@ -78,6 +97,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/v1/notes/events", s.notesEvents)
 	mux.HandleFunc("/api/v1/notes/search", s.notesSearch)
 	mux.HandleFunc("/api/v1/events", s.events)
+	mux.HandleFunc("/api/v1/samples", s.samples)
 	mux.HandleFunc("/api/v1/events/stats", s.eventStats)
 	mux.HandleFunc("/api/v1/contracts", s.contracts)
 	mux.HandleFunc("/api/v1/contracts/", s.contractByID)
@@ -95,7 +115,26 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/v1/terminal", s.terminal)
 	mux.Handle("/static/", staticHandler())
 	mux.HandleFunc("/", s.ui)
-	return s.auth(mux)
+	handler := s.auth(mux)
+	if s.httpRoot == "" {
+		return handler
+	}
+	// Tailscale Funnel strips the mount path. Accept the public paths as well
+	// for direct access and for proxies that forward the mount path intact.
+	mounted := http.StripPrefix(s.httpRoot, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "" {
+			r.URL.Path = "/"
+		}
+		handler.ServeHTTP(w, r)
+	}))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.EscapedPath()
+		if p == s.httpRoot || strings.HasPrefix(p, s.HTTPPath("/")) {
+			mounted.ServeHTTP(w, r)
+			return
+		}
+		handler.ServeHTTP(w, r)
+	})
 }
 
 func (s *Server) auth(next http.Handler) http.Handler {
@@ -113,7 +152,7 @@ func (s *Server) auth(next http.Handler) http.Handler {
 			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
 			return
 		}
-		http.Redirect(w, r, "/login", http.StatusFound)
+		http.Redirect(w, r, s.HTTPPath("/login"), http.StatusFound)
 	})
 }
 
@@ -164,21 +203,28 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	http.SetCookie(w, &http.Cookie{Name: "loom_session", Value: s.Token, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode})
+	http.SetCookie(w, &http.Cookie{Name: "loom_session", Value: s.Token, Path: s.cookiePath(), HttpOnly: true, SameSite: http.SameSiteStrictMode})
 	if strings.HasPrefix(r.Header.Get("Accept"), "application/json") || strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
 		writeJSON(w, http.StatusOK, map[string]any{"status": "authenticated"})
 		return
 	}
-	http.Redirect(w, r, "/", http.StatusFound)
+	http.Redirect(w, r, s.HTTPPath("/"), http.StatusFound)
 }
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
-	http.SetCookie(w, &http.Cookie{Name: "loom_session", Value: "", Path: "/", MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteStrictMode})
+	http.SetCookie(w, &http.Cookie{Name: "loom_session", Value: "", Path: s.cookiePath(), MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteStrictMode})
 	if r.Method == http.MethodPost {
 		writeJSON(w, http.StatusOK, map[string]any{"status": "logged_out"})
 		return
 	}
-	http.Redirect(w, r, "/login", http.StatusFound)
+	http.Redirect(w, r, s.HTTPPath("/login"), http.StatusFound)
+}
+
+func (s *Server) cookiePath() string {
+	if s.httpRoot == "" {
+		return "/"
+	}
+	return s.httpRoot
 }
 
 type siteView struct {
@@ -191,6 +237,7 @@ type siteView struct {
 	Error    string       `json:"error,omitempty"`
 	LastScan time.Time    `json:"last_scan,omitempty"`
 	Sockets  []socketView `json:"sockets"`
+	Health   *siteHealth  `json:"health,omitempty"`
 }
 
 type socketView struct {
@@ -240,7 +287,9 @@ func (s *Server) sites(w http.ResponseWriter, r *http.Request) {
 	}
 	views := make([]siteView, 0)
 	for _, state := range s.Manager.Snapshot() {
-		views = append(views, buildSiteView(state))
+		view := buildSiteView(state)
+		view.Health = s.latestHealth(state.Site.ID)
+		views = append(views, view)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"schema": "loom.v1", "sites": views})
 }
@@ -623,7 +672,7 @@ func (s *Server) ui(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = w.Write([]byte(indexPage))
+	_, _ = w.Write([]byte(strings.Replace(indexPage, `<base href="/">`, `<base href="`+s.HTTPPath("/")+`">`, 1)))
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {

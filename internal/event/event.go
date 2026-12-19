@@ -34,4 +34,6 @@ const (
 	EventSessionEnd   = "session_end"
 	EventSiteStatus   = "site_status"
 	EventSettings     = "settings"
+	EventHealth       = "health"       // a node's periodic resource sample
+	EventAgentHealth  = "agent_health" // the same sample, for one agent
 )

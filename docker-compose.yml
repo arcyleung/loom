@@ -18,6 +18,7 @@ services:
     command: ["--config", "/app/hosts.yaml", "--listen", "0.0.0.0:${LOOM_PORT:-4567}"]
     environment:
       LOOM_TOKEN: "${LOOM_TOKEN:-}"
+      LOOM_HTTP_ROOT: "${LOOM_HTTP_ROOT:-}"
       # The Notes graph and agent message log live on the head in this volume.
       LOOM_DATA_DIR: /data
       # MCP endpoint at /mcp (see docs/mcp.md). Read-only unless MCP_READONLY=false.
@@ -34,6 +35,9 @@ services:
       LOOM_INGEST_MAX_BYTES: "${LOOM_INGEST_MAX_BYTES:-}" # bytes per transcript per scan (2097152)
       LOOM_REDACT: "${LOOM_REDACT:-true}"
       LOOM_RAW_MAX_MB: "${LOOM_RAW_MAX_MB:-}" # raw spool cap per run in MB (256; 0 disables)
+      # Node health checks (docs/profiling.md). Empty values use the defaults.
+      LOOM_PROFILE_INTERVAL: "${LOOM_PROFILE_INTERVAL:-}" # (5m; 0 disables)
+      LOOM_PROFILE_RETENTION: "${LOOM_PROFILE_RETENTION:-}" # (720h; 0 keeps forever)
       # Read-only probes for contract clauses, over a separate SSH exec.
       LOOM_PROBES: "${LOOM_PROBES:-true}"
       LOOM_PROBE_EVERY: "${LOOM_PROBE_EVERY:-}" # invariant probe interval per agent (5m)
