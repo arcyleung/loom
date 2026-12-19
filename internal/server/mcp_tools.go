@@ -66,7 +66,7 @@ func (s *Server) mcpTools() []mcpTool {
 		},
 		{
 			name: "query_events", title: "Query event log",
-			description: "Query the agent event log in head order (seq is the authoritative order across all agents and sites). Kinds: send, ask, reply, timeout (messages via MCP), activity (working/idle transitions), cwd, title, tag, session_start, session_end, site_status, plus ingested kinds such as git_push or ci. Use after_seq/before_seq to see what happened around an event.",
+			description: "Query the agent event log in head order (seq is the authoritative order across all agents and sites). Kinds: send, ask, reply, timeout (messages via MCP), activity (working/idle transitions), cwd, title, tag, session_start, session_end, site_status, health and agent_health (periodic resource samples; raw values are in the SQL table samples), plus ingested kinds such as git_push or ci. Use after_seq/before_seq to see what happened around an event.",
 			schema: objSchema(nil, map[string]any{
 				"agent_ids":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "only these agents"},
 				"site_id":    strProp("only this site"),

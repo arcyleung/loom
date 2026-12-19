@@ -62,6 +62,13 @@ func parseEventQuery(v map[string][]string) (trajectory.EventQuery, error) {
 			}
 		}
 	}
+	for _, raw := range v["exclude_kind"] {
+		for _, item := range strings.Split(raw, ",") {
+			if item = strings.TrimSpace(item); item != "" && len(q.ExcludeKinds) < 16 {
+				q.ExcludeKinds = append(q.ExcludeKinds, item)
+			}
+		}
+	}
 	var err error
 	num := func(k string, dst *int64) {
 		if s := get(k); s != "" && err == nil {

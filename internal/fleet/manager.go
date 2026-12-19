@@ -24,6 +24,10 @@ type ManagerOptions struct {
 	// OnEvents receives lifecycle, cwd/title/tag and activity events. It is
 	// called without the manager lock held.
 	OnEvents func([]event.Event)
+	// OnSample receives resource samples, taken at most once per
+	// ProfileInterval per site. Either left unset disables sampling.
+	OnSample        func(Sample)
+	ProfileInterval time.Duration
 }
 
 type SiteState struct {
@@ -36,6 +40,9 @@ type SiteState struct {
 	Forwards  []*Forward `json:"-"`
 	// Activity is keyed by activityKey(socket, paneID) for agent panes.
 	Activity map[string]PaneActivity `json:"-"`
+
+	profiledAt time.Time
+	lastSample *Sample
 }
 
 type Forward struct {
@@ -61,6 +68,9 @@ type Manager struct {
 	ctx          context.Context
 	cancel       context.CancelFunc
 	wg           sync.WaitGroup
+
+	onSample        func(Sample)
+	profileInterval time.Duration
 }
 
 func NewManager(cfg Config, opts ManagerOptions) (*Manager, error) {
@@ -86,7 +96,7 @@ func NewManager(cfg Config, opts ManagerOptions) (*Manager, error) {
 	if interval <= 0 {
 		interval = 10 * time.Second
 	}
-	m := &Manager{cfg: cfg, Runner: runner, runtimeDir: runtimeDir, ScanInterval: interval, DisableFwd: opts.DisableFwd, States: make(map[string]*SiteState), forwards: make(map[string]*Forward), activityBusy: make(map[string]bool), onEvents: opts.OnEvents}
+	m := &Manager{cfg: cfg, Runner: runner, runtimeDir: runtimeDir, ScanInterval: interval, DisableFwd: opts.DisableFwd, States: make(map[string]*SiteState), forwards: make(map[string]*Forward), activityBusy: make(map[string]bool), onEvents: opts.OnEvents, onSample: opts.OnSample, profileInterval: opts.ProfileInterval}
 	for _, site := range cfg.Sites {
 		m.States[site.ID] = &SiteState{Site: site, Status: "disconnected"}
 	}
@@ -146,7 +156,9 @@ func (m *Manager) RefreshAll(ctx context.Context) {
 		m.wg.Add(1)
 		go func() {
 			defer m.wg.Done()
-			_ = m.RefreshSite(ctx, site.ID)
+			if m.RefreshSite(ctx, site.ID) == nil {
+				m.profileIfDue(ctx, site.ID)
+			}
 		}()
 	}
 }
