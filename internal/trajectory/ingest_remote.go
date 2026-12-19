@@ -20,7 +20,7 @@ import (
 // The script only reads: /proc, ~/.claude/sessions/<pid>.json, transcripts,
 // ~/.codex/thread-writer-locks and ~/.codex/state_5.sqlite opened with
 // mode=ro. It never writes files on the site and never touches tmux.
-const ingestScript = `import glob, json, os, re, sqlite3, sys
+const ingestScript = `import glob, json, os, re, sqlite3, sys, urllib.parse
 a = json.loads(sys.argv[1])
 M = a["marker"].encode()
 cap = int(a["cap"])
@@ -69,6 +69,69 @@ def emit(kind, obj, body=None):
     out.write(M + kind.encode() + b"\t" + json.dumps(obj).encode() + b"\n")
     if body is not None:
         out.write(body + b"\n")
+def cwd_of(pid):
+    try:
+        return os.readlink("/proc/%d/cwd" % pid)
+    except Exception:
+        return ""
+# grok lists its live sessions by pid and process start time.
+def grok_session(res, pids):
+    if not pids:
+        return
+    try:
+        live = json.loads(rd(H + "/.grok/active_sessions.json") or b"[]")
+    except Exception:
+        return
+    for pid in pids:
+        mine = [j for j in live if isinstance(j, dict) and j.get("pid") == pid and str(j.get("pid_start")) == procs[pid][2] and re.fullmatch(r"[0-9a-fA-F-]{8,64}", str(j.get("session_id") or ""))]
+        if not mine:
+            continue
+        j = max(mine, key=lambda j: str(j.get("opened_at") or ""))
+        sid = j["session_id"]
+        cwd = str(j.get("cwd") or "")
+        d = H + "/.grok/sessions/" + urllib.parse.quote(cwd, safe="") + "/" + sid
+        if not os.path.isdir(d):
+            g = glob.glob(H + "/.grok/sessions/*/" + sid)
+            d = g[0] if g else ""
+        if d and os.path.exists(d + "/updates.jsonl"):
+            try:
+                title = str(json.loads(rd(d + "/summary.json") or b"{}").get("session_summary") or "")[:300]
+            except Exception:
+                title = ""
+            res.update(status="exact", agent="grok", pid=pid, path=d + "/updates.jsonl", session_id=sid, cwd=cwd, title=title)
+            return
+# agy (Antigravity) holds its conversation's lock or database file open.
+def agy_session(res, pids):
+    for pid in pids:
+        ids = {"presence": set(), "conversations": set()}
+        try:
+            fds = os.listdir("/proc/%d/fd" % pid)
+        except Exception:
+            continue
+        root = ""
+        for fd in fds:
+            try:
+                t = os.readlink("/proc/%d/fd/%s" % (pid, fd))
+            except Exception:
+                continue
+            m = re.match(r"(.*/antigravity-cli)/(presence|conversations)/([0-9a-fA-F-]{36})\.(?:lock|db)$", t)
+            if m:
+                root = m.group(1)
+                ids[m.group(2)].add(m.group(3))
+        found = ids["presence"] or ids["conversations"]
+        paths = []
+        for i in sorted(found):
+            d = root + "/brain/" + i + "/.system_generated/logs/"
+            for name in ("transcript_full.jsonl", "transcript.jsonl"):
+                if os.path.exists(d + name):
+                    paths.append((i, d + name))
+                    break
+        if len(paths) == 1:
+            res.update(status="exact", agent="agy", pid=pid, path=paths[0][1], session_id=paths[0][0], cwd=cwd_of(pid))
+            return
+        if len(paths) > 1:
+            res.update(status="ambiguous", agent="agy", pid=pid, candidates=[p for _, p in paths])
+            return
 maps = []
 codex = []
 for p in a["panes"]:
@@ -81,7 +144,7 @@ for p in a["panes"]:
         if pid in seen or pid not in procs:
             continue
         seen.add(pid)
-        if procs[pid][1] in ("claude", "codex"):
+        if procs[pid][1] in ("claude", "codex", "grok", "agy"):
             found.append(pid)
         todo.extend(kids.get(pid, []))
     agents = []
@@ -111,6 +174,10 @@ for p in a["panes"]:
         if path:
             res.update(status="exact", agent="claude", pid=pid, path=path, session_id=sid)
             break
+    if res["status"] == "none":
+        grok_session(res, [pid for pid in agents if procs[pid][1] == "grok"])
+    if res["status"] == "none":
+        agy_session(res, [pid for pid in agents if procs[pid][1] == "agy"])
     cx = [pid for pid in agents if procs[pid][1] == "codex"]
     if res["status"] == "none" and cx:
         start = min(btime + int(procs[pid][2]) / hz for pid in cx)
@@ -199,6 +266,7 @@ type mapResult struct {
 	PID              int      `json:"pid,omitempty"`
 	Path             string   `json:"path,omitempty"`
 	SessionID        string   `json:"session_id,omitempty"`
+	CWD              string   `json:"cwd,omitempty"`
 	Title            string   `json:"title,omitempty"`
 	FirstUserMessage string   `json:"first_user_message,omitempty"`
 	GitSHA           string   `json:"git_sha,omitempty"`

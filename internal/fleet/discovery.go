@@ -203,7 +203,7 @@ func ParseDiscovery(output string) (Discovery, error) {
 				break
 			}
 			switch p.Comm {
-			case "claude", "codex", "opencode", "codeagentcli":
+			case "claude", "codex", "grok", "agy", "opencode", "codeagentcli":
 				d.Panes[i].Agent = p.Comm
 			}
 			pid = p.PPID
@@ -215,7 +215,7 @@ func ParseDiscovery(output string) (Discovery, error) {
 func recognizedAgent(command string) string {
 	command = strings.TrimSpace(command)
 	switch command {
-	case "claude", "codex", "opencode", "codeagentcli":
+	case "claude", "codex", "grok", "agy", "opencode", "codeagentcli":
 		return command
 	default:
 		return ""
