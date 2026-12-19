@@ -21,6 +21,38 @@ trajectories and tool calls. Loom's subject is the step after that: a
 structured, system-wide picture that a person can take in without reading
 transcripts, covering both the agents and the compute they run on.
 
+## Design stance: watch from outside, impose no workflow
+
+Loom is **out-of-band** and **unopinionated**. It defines no roles, adds nothing
+to `AGENTS.md`, installs no hooks, and asks agents to learn no CLI. You run
+your agents however you like, in tmux, and Loom reads what they already leave
+behind: transcripts, process state and node metrics.
+
+The alternative is to put a tracking tool **in-band**, between the agent's
+scaffold and its model, and have the agent keep the record itself. That buys
+things Loom cannot get by watching: an explicit plan, dependencies, claims on
+work, and state that survives the session and is visible to other agents. It
+also has a cost:
+
+- **Attention.** Keeping the record is extra work in the same context as the
+  task. Our concern is that some agents either neglect the updates or spend
+  effort on them at the task's expense. We have not measured this.
+- **Model fit.** How well it works depends on how well a model follows that
+  tool's workflow, which may not be one it was trained on.
+- **One more thing to break.** The tool sits in the agent's path, so its
+  defects and setup problems reach the agent. In this repository, whose agent
+  instructions require the `bd` CLI, agents have run on a machine where `bd`
+  was not installed, so the instruction could not be followed.
+
+With Loom, if ingest breaks or a transcript format changes, you lose visibility
+and the agent carries on unaffected. That is the main trade: **fewer ways to
+interfere with the work, in exchange for knowing only what can be observed.**
+
+Loom can act on a session, but only when you tell it to: spawn an agent, type
+into its terminal, tag its pane, or send it a prompt from the UI or over MCP
+(MCP writes are off by default). Contracts and the stenographer work on the
+record after the fact, without the agent taking part.
+
 ## Why this matters now
 
 Anthropic's account of
@@ -66,11 +98,28 @@ gives people a real-time feed, a web dashboard, and a problems view that
 stuck agents. It can also export telemetry over OpenTelemetry. Beads keeps the
 task graph, dependencies, assignees and an audit trail.
 
-The difference is what has to be true first. Gas Town sees the agents and work
-it orchestrates, through work items in Beads. Loom asks the agents for nothing:
-it reads transcripts and process state over SSH, so it also covers agents you
-started by hand. In the Gas Town material we read, we found nothing about host
-memory, CPU or disk.
+The difference is what they ask of you and your agents.
+
+- **Gas Town has a model of how work should run**: a Mayor that coordinates,
+  Polecats that do the work, Witnesses that watch them, a Refinery that merges,
+  and more. It injects role instructions and, for Claude Code, hooks. It also
+  has a minimal mode in which you start agents yourself and it tracks state.
+- **Beads asks the agent to use it.** By default `bd init` writes `AGENTS.md`
+  guidance and installs agent integrations (`--skip-agents` or `--stealth` opt
+  out). The guidance tells the agent to run `bd prime` and not to keep markdown
+  TODO lists. In return, task state is externalized and durable, which an
+  agent's built-in task list is not.
+- **Loom asks the agent for nothing**, so it also covers agents you started by
+  hand, in whatever workflow you use.
+
+The tooling itself can fail like any software. For example,
+[beads #8836](https://github.com/gastownhall/beads/issues/8836) (open when we
+read it) reports that after a failed server-mode `bd init`, the next run wrongly
+says the workspace is already initialized. That is a setup defect, not evidence
+about how well agents perform with beads.
+
+In the Gas Town material we read, we found nothing about host memory, CPU or
+disk.
 
 The two can be used together. A bead records what should be done; Loom records
 what happened on the machine while it was being done.
