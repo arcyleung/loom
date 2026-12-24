@@ -46,6 +46,8 @@ type Server struct {
 	Settings *settings.SettingsStore
 	// Narrator writes optional episode narration; nil disables it.
 	Narrator *trajectory.Narrator
+	// Uploader copies dropped files to a site; nil uses Manager.Copier (scp).
+	Uploader fleet.Copier
 	// MCP configures the /mcp endpoint.
 	MCP         MCPOptions
 	mcpSessions mcpSessions
@@ -319,6 +321,10 @@ func (s *Server) siteAction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"status": "refreshed"})
+		return
+	}
+	if action == "upload" {
+		s.upload(w, r, siteID)
 		return
 	}
 	if action == "tags" && r.Method == http.MethodPost {
