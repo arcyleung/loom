@@ -132,6 +132,10 @@ func OpenEventLog(path string) (*EventLog, error) {
 		_ = w.Close()
 		return nil, fmt.Errorf("migrate event log schema: %w", err)
 	}
+	if err := initInbox(w, time.Now()); err != nil {
+		_ = w.Close()
+		return nil, fmt.Errorf("init inbox schema: %w", err)
+	}
 	if err := restrictDBFiles(path, false); err != nil {
 		_ = w.Close()
 		return nil, err

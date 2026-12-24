@@ -96,6 +96,7 @@ var trajectoryMigrations = []struct{ table, column, decl string }{
 const trajectoryIndexes = `
 CREATE INDEX IF NOT EXISTS effects_step ON effects(step_id);
 CREATE INDEX IF NOT EXISTS effects_ts ON effects(ts);
+CREATE INDEX IF NOT EXISTS turns_ended ON turns(ended);
 `
 
 func migrateColumns(db *sql.DB) error {

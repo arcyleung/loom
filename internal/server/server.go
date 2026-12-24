@@ -86,6 +86,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/v1/turns", s.turns)
 	mux.HandleFunc("/api/v1/turns/", s.turnByID)
 	mux.HandleFunc("/api/v1/artifacts", s.artifacts)
+	mux.HandleFunc("/api/v1/inbox", s.inbox)
 	mux.HandleFunc("/api/v1/steno/status", s.stenoStatusHTTP)
 	mux.HandleFunc("/api/v1/steno/transcribe", s.stenoTranscribeHTTP)
 	mux.HandleFunc("/api/v1/steno/backlog", s.stenoBacklogHTTP)

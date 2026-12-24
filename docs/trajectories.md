@@ -355,6 +355,23 @@ the head, such as a clause the kind does not allow, appear inline.
 **transcribe now** runs a stenographer pass for the agent. It is disabled
 while the stenographer is off or not configured.
 
+**Inbox tab.** Every finished turn (done, aborted or interrupted) is a
+notification, newest first, with a read state like a mail inbox. The tab
+shows the unread count, refreshed every 30s. Each row shows:
+
+- the agent (site · session · agent kind) and how long ago the turn ended
+  (`6m ago`, `3h ago`, `2d ago`; hover for the exact time);
+- the outcome and the turn title;
+- the first line of the agent's final message;
+- the failed-check count, artifacts and steps.
+
+Unread rows are bold with a blue dot. **Unread** / **All** switches the
+list, and **mark all read** clears it. Opening a row (click, Enter, or
+`j`/`k` to move) marks it read and shows the turn's card on the right.
+**mark unread** (or `u`) puts it back. Read state is kept on the head, so
+every browser sees the same inbox. A new event log starts with the last 24h
+unread and older turns read.
+
 **Timeline tab.** Each agent gets a lane (site · session · agent kind) over a
 time axis:
 
@@ -435,6 +452,8 @@ $LOOM_TOKEN`.
 | `GET /api/v1/turns?agent_id=&site_id=&run_id=&outcome=&since=&until=&after_seq=&before_seq=&untranscribed=&limit=&order=` | turn summaries (limit 50, max 500) |
 | `GET /api/v1/turns/{id}` | one turn with steps, effects, contracts, checks and evidence |
 | `GET /api/v1/artifacts?kind=&path=&agent_id=&site_id=&turn_id=&since=&until=&limit=` | effects, newest first (limit 50, max 1000) |
+| `GET /api/v1/inbox?filter=unread\|all&agent_id=&before=&limit=` | finished turns newest first, each with `read`, `kind` (`turn_ended`) and `preview` (start of the final message); also `unread` (total), `read_before` (watermark) and `more`; page with `before` = the last item's `ended` (limit 50, max 200) |
+| `POST /api/v1/inbox` | `{"action": "read\|unread", "turn_ids": [...]}` (1–500 ids; unknown ids are ignored) or `{"action": "read_all"}` |
 | `GET /api/v1/checks?result=&agent_id=&turn_id=&contract_id=&since=&limit=` | checks, newest first (`result=fail` for violations) |
 | `GET /api/v1/contracts?scope=&scope_ref=&turn_id=&kind=&status=` | contracts |
 | `POST /api/v1/contracts` | `{"scope", "scope_ref", "kind", "text"?, "clause"?, "note"?}`: add a human contract |
