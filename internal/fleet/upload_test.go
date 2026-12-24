@@ -2,6 +2,7 @@ package fleet
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -148,8 +149,14 @@ func TestSCPCopierLocal(t *testing.T) {
 	if _, err := os.Stat(strings.TrimSpace(string(dest))); !os.IsNotExist(err) {
 		t.Errorf("remote temp dir %s left behind: %v", dest, err)
 	}
-	if _, err := c.Upload(context.Background(), Site{ID: "local"}, filepath.Join(tmp, "missing"), files); err == nil || !strings.Contains(err.Error(), "does not exist") {
+	if err := os.Remove(fakeSCP + ".dest"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Upload(context.Background(), Site{ID: "local"}, filepath.Join(tmp, "missing"), files); !errors.Is(err, ErrUploadDirMissing) || !strings.Contains(err.Error(), "does not exist") {
 		t.Errorf("missing dir: %v", err)
+	}
+	if _, err := os.Stat(fakeSCP + ".dest"); !os.IsNotExist(err) {
+		t.Errorf("scp ran for a missing target dir: %v", err)
 	}
 	if _, err := c.Upload(context.Background(), Site{ID: "local"}, "relative/dir", files); err == nil {
 		t.Error("relative dir accepted")

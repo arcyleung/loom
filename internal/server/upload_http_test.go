@@ -138,6 +138,51 @@ func TestUploadHTTP(t *testing.T) {
 	}
 }
 
+func TestUploadHTTPDeletedCWD(t *testing.T) {
+	deletedServer := func() (*Server, http.Handler, *fakeCopier) {
+		s, h, c := uploadServer(t, "/arthur/loom")
+		s.Manager.States["node-a"].Discovery.Panes[0].CWDDeleted = true
+		return s, h, c
+	}
+
+	// The directory is gone: a clear error, no copy, and the reason per file.
+	s, h, c := deletedServer()
+	c.err = fmt.Errorf("ssh node-a: target directory does not exist: %w", fleet.ErrUploadDirMissing)
+	code, got := doUpload(t, h, "%1", upPart{"a.md", "x"})
+	want := "the agent's working directory was deleted: /arthur/loom; cd the agent somewhere that exists"
+	if code != http.StatusConflict || got["error"] != "cwd_deleted" || got["message"] != want || got["cwd_deleted"] != true {
+		t.Fatalf("deleted cwd: %d %v", code, got)
+	}
+	if r := got["results"].([]any)[0].(map[string]any); r["status"] != "error" || r["error"] != want {
+		t.Errorf("result: %v", r)
+	}
+	evs, err := s.Events.Query(context.Background(), trajectory.EventQuery{Kinds: []string{event.EventUpload}})
+	if err != nil || len(evs) != 1 || evs[0].Attrs["cwd_deleted"] != true {
+		t.Fatalf("events: %v %v", evs, err)
+	}
+
+	// Other copy errors keep their meaning.
+	_, h, c = deletedServer()
+	c.err = fmt.Errorf("ssh node-a: connection refused")
+	if code, got := doUpload(t, h, "%1", upPart{"a.md", "x"}); code != http.StatusBadGateway || got["error"] != "upload_failed" {
+		t.Errorf("other error: %d %v", code, got)
+	}
+
+	// A directory exists at the path again (recreated): upload there, say so.
+	_, h, c = deletedServer()
+	code, got = doUpload(t, h, "%1", upPart{"a.md", "x"})
+	if code != http.StatusOK || c.dir != "/arthur/loom" || got["cwd_deleted"] != true || !strings.Contains(fmt.Sprint(got["notice"]), "deleted") {
+		t.Errorf("recreated dir: %d dir=%q %v", code, c.dir, got)
+	}
+
+	// Without the deleted flag a missing directory is an ordinary failure.
+	_, h, c = uploadServer(t, "/work/repo")
+	c.err = fleet.ErrUploadDirMissing
+	if code, got := doUpload(t, h, "%1", upPart{"a.md", "x"}); code != http.StatusBadGateway || got["cwd_deleted"] != nil {
+		t.Errorf("missing dir, not deleted: %d %v", code, got)
+	}
+}
+
 func TestUploadHTTPRejects(t *testing.T) {
 	_, h, c := uploadServer(t, "/work/repo")
 	if code, _ := doUpload(t, h, "%2", upPart{"a", "x"}); code != http.StatusNotFound {

@@ -116,6 +116,8 @@ for p in a["panes"]:
         start = min(btime + int(procs[pid][2]) / hz for pid in cx)
         try:
             cwd = os.readlink("/proc/%d/cwd" % cx[-1])
+            if cwd.endswith(" (deleted)"):
+                cwd = cwd[:-10]
         except Exception:
             cwd = p.get("cwd", "")
         res.update(agent="codex", pid=cx[-1])
