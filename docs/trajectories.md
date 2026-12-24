@@ -62,7 +62,7 @@ transcript per scan, and truncation or rotation starts a new run.
 | run | one transcript file of one agent pane (`run-<hex>`) |
 | turn | one user prompt and the agent's work on it (`<run>:t<n>`): prompt, outcome (`done`, `aborted`, `interrupted`, `running`), start/end, cwd, git branch, permission mode, the agent's final message |
 | step | one tool call: tool, target (command, path or URL), clipped input, ok, exit code, duration, error |
-| effect | what a step changed: `file_write`, `file_edit`, `exec` (with exit code), `git_commit` (sha), `git_push`, `fetch`. File, fetch and git effects are recorded only when the step succeeded. |
+| effect | what a step changed: `file_write`, `file_edit`, `exec` (with exit code), `git_commit` (sha), `git_push`, `fetch`. File, fetch and git effects are recorded only when the step succeeded. A successful shell command also gets a `file_write` effect (detail `via: shell`) for each file it visibly writes: output redirections (`>`, `>>`, `2>`, `&>`), `tee`, `sed -i`, and `cp`/`mv`/`install`/`touch` destinations, with paths resolved through `cd` in the same command. Heredoc bodies are skipped. Files written by programs the command runs (a Python script, a build tool) are not visible. |
 
 A turn's title is the first line of its prompt, or else the session's native
 title. Transcript text is redacted and clipped before it is stored (see
@@ -175,6 +175,22 @@ the matching agents' running turns. It writes one check per (contract, agent,
 turn), and rewrites a check only when its result, evidence or reason changes.
 Invariants are checked inside the ingest transaction, so violations appear
 within one scan, without waiting for the stenographer.
+
+Paths in clauses: a glob without a slash matches the file name. A relative
+glob is relative to the turn's cwd, and also matches any written path that
+ends with it, so `webui/app.js` matches an edit under a git worktree such as
+`.claude/worktrees/<name>/webui/app.js`. Absolute and `$cwd` globs match
+exactly.
+
+Unobservable writes: when a `file_written` clause finds no matching write but
+a shell command in its scope names the file, for example a Python heredoc
+that rewrites it, the result is `unknown` rather than `fail`. Loom cannot see
+writes made inside scripts.
+
+When effect extraction or clause evaluation changes, the head migrates
+existing data once at startup in the background (logged as `checks
+migrated`): it backfills effects for recorded steps and re-checks every
+ended turn. The version reached is kept in the `loom_meta` table.
 
 ## Probes
 
@@ -310,6 +326,13 @@ its env default.
   assignments, `--password`-style flags, URL passwords and common API key
   formats. Redaction is pattern-based and deliberately over-eager. Text is
   also clipped to small sizes.
+- **Narrator.** Off unless the `narrator` setting is on. When you click
+  **narrate** on a Story card, it sends that episode's facts to the
+  stenographer's endpoint: the templated headline and counts, the prompts
+  (first 500 characters), the agents' final messages (900 characters), key
+  moments and warnings. Unlike the stenographer it sees outcomes. Text is
+  redacted as above. It has its own daily token budget
+  (`narrator_daily_tokens`, default 200,000).
 - **Raw spool.** The raw transcript bytes are kept in `/data/raw` only until
   their turns are transcribed. They are then discarded (`raw_discarded`),
   and the parsed, redacted rows stay. `LOOM_RAW_MAX_MB` caps the spool even
@@ -355,13 +378,109 @@ the head, such as a clause the kind does not allow, appear inline.
 **transcribe now** runs a stenographer pass for the agent. It is disabled
 while the stenographer is off or not configured.
 
-**Timeline tab.** Each agent gets a lane (site · session · agent kind) over a
+**Inbox tab.** Every finished turn (done, aborted or interrupted) is a
+notification, newest first, with a read state like a mail inbox. The tab
+shows the unread count, refreshed every 30s. Each row shows:
+
+- the agent (site · session · agent kind) and how long ago the turn ended
+  (`6m ago`, `3h ago`, `2d ago`; hover for the exact time);
+- the outcome and the turn title;
+- the first line of the agent's final message;
+- the failed-check count, artifacts and steps.
+
+Unread rows are bold with a blue dot. **Unread** / **All** switches the
+list, and **mark all read** clears it. Opening a row (click, Enter, or
+`j`/`k` to move) marks it read and shows the turn's card on the right.
+**mark unread** (or `u`) puts it back. Read state is kept on the head, so
+every browser sees the same inbox. A new event log starts with the last 24h
+unread and older turns read.
+
+**Timeline tab.** Three views over the selected range (1h, 6h, 24h or 7d),
+switched with **Story** / **Lanes** / **Raw**. Your last choice is
+remembered.
+
+*Story* (the default) groups each agent's consecutive turns into
+**episodes**. A new episode starts:
+
+- after 30 idle minutes;
+- when the working directory or git branch changes;
+- after a push;
+- when the prompt source changes (typed in the terminal vs sent through
+  Loom).
+
+No LLM is involved, so every number is counted from effects and checks.
+At the top, a fleet strip shows one chip per agent with a mini timeline of
+its episodes (red failing, orange aborted, yellow interrupted, blue
+running, grey done). Click a chip to show only that agent.
+
+Each episode card shows:
+
+- status, agent, time range and why the episode started (`idle 2h`,
+  `switched to branch …`), plus a `N new` badge for turns since you last
+  caught up;
+- a templated headline, outcome first, for example `Edited 4 files in
+  auth, committed, pushed; 2 of 14 checks fail`;
+- `? asks:` with the question the agent's latest episode ended with; the
+  episode's status is then **needs you**;
+- `⚠` lines for what needs attention: a destructive command (force push,
+  hard reset, dropped table, `rm -rf` outside temporary paths), a push
+  while checks fail, files changed after the last commit, an aborted or
+  interrupted last turn, the same command failing three or more times,
+  tests still failing at the end;
+- `⇄` lines for files another agent also wrote in the range;
+- the goal (the first prompt a person wrote) and the first failed check,
+  with the others counted as `+N more`;
+- key moments, each opening its turn: pushes, commits (with the subject
+  from `-m`), tests failing and passing again (pytest, go test, npm test,
+  cargo test and similar), user vetoes such as "no…" or "revert…",
+  destructive commands, aborts, and turns longer than 45 minutes;
+- where the agent left off (the end of its final message, or what it is
+  working on);
+- counts, then the files written. Click a file to see every recorded write
+  to it, by any agent, in the side panel;
+- with the narrator switched on in Settings, a **narrate** button. It writes
+  two to five plain sentences about the episode, plus "Means" and "Next"
+  lines. Every sentence cites the facts it rests on (`[T2]` is turn 2, `[M1]`
+  a key moment, `[F1]` the first failed check, `[Q]` the question); click a
+  citation to open its turn. The head discards a sentence that cites nothing
+  valid, or that states a number not found in the facts, and says how many
+  it dropped. The narration is shown in italics with the model and time,
+  cached on the head, and marked stale when the episode gains turns.
+  **regenerate** writes it again;
+- **report**: the episode in postmortem order in the side panel (outcome,
+  impact, what needs attention, goal, then the chronology of key moments
+  and turns), with **copy as text** for an issue or a chat message.
+
+Cards are ordered by attention: needs you, failing, aborted, interrupted,
+running, then done. Within a status, more important episodes come first;
+the importance sums the weights of the key moments and warnings. Routine
+done episodes fold to one line; click to expand. Keys: `j`/`k` move between
+episodes, Enter opens the last turn (or expands a folded one), `o` the first
+turn, `c` shows the catch-up sheet, `m` marks caught up.
+
+**While you were away** appears above the cards when you have been away
+for 15 minutes or more and turns ended since you last caught up. It groups
+those episodes as waiting for you, failing checks, aborted or interrupted,
+uncommitted changes and still running, counts the ones that finished cleanly, and ends
+with a line saying that is everything. **mark caught up** records the time
+on the head (shared by all browsers). **catch me up** shows the sheet
+again.
+
+*Lanes* is the per-agent lane view described next. *Raw* lists the newest
+300 events unsummarized; click a row with a turn to open it.
+
+In the Lanes view each agent gets a lane (site · session · agent kind) over a
 time axis:
 
-- turns are bars colored by outcome (green done, orange aborted, yellow
-  interrupted, blue running), with a red ring when a check failed;
+- turns are bars colored by outcome: grey done (normal work stays quiet),
+  orange aborted, yellow interrupted, a blue outline while running, with a
+  red ring when a check failed;
 - artifacts are ticks (file writes/edits, commits, pushes, fetches);
-- violations are red diamonds.
+- a file write is drawn yellow when another agent also wrote that file in
+  the range (its tooltip names them);
+- violations are red diamonds; more than 10 within 10 minutes in one lane
+  collapse into one larger flood marker for the first of them, with the
+  count in its tooltip.
 
 Pick a range of 1h, 6h, 24h or 7d, or drag across the lanes to zoom into a
 range (**reset zoom** returns). Short turns that would overlap are drawn as
@@ -383,7 +502,8 @@ the codex backend without a codex executable), and the last successful
 transcription (absolute time and how long ago, or `never`), state, tokens
 today and backlog. Below it, the endpoint: host, API key, backend (`chat` or
 `codex`), model, websocket (codex only), interval, every N steps, daily token
-budget, concurrency and max input tokens. Each field shows whether its value
+budget, concurrency and max input tokens, then the narrator switch and its
+daily token budget (see Privacy). Each field shows whether its value
 was **saved**, comes from **env**, or is the built-in **default**; saved
 fields have **reset** to return to the env default. The key field is
 write-only: it shows `set · saved`, `set · env` or `not set`; leaving it
@@ -435,6 +555,12 @@ $LOOM_TOKEN`.
 | `GET /api/v1/turns?agent_id=&site_id=&run_id=&outcome=&since=&until=&after_seq=&before_seq=&untranscribed=&limit=&order=` | turn summaries (limit 50, max 500) |
 | `GET /api/v1/turns/{id}` | one turn with steps, effects, contracts, checks and evidence |
 | `GET /api/v1/artifacts?kind=&path=&agent_id=&site_id=&turn_id=&since=&until=&limit=` | effects, newest first (limit 50, max 1000) |
+| `GET /api/v1/inbox?filter=unread\|all&agent_id=&before=&limit=` | finished turns newest first, each with `read`, `kind` (`turn_ended`) and `preview` (start of the final message); also `unread` (total), `read_before` (watermark) and `more`; page with `before` = the last item's `ended` (limit 50, max 200) |
+| `POST /api/v1/inbox` | `{"action": "read\|unread", "turn_ids": [...]}` (1–500 ids; unknown ids are ignored) or `{"action": "read_all"}` |
+| `GET /api/v1/episodes?since=&until=&agent_id=&gap=` | episodes of the turns active in the range (default the last 24h; `gap` default 30m): status, break reason, turn ids, counts, files, goal, templated `headline`, `why`, `left_off`, `question`, `importance`, `uncommitted`, `moments`, `first_fail`, `overlaps`, `new_turns`; plus `last_seen` |
+| `POST /api/v1/episodes/seen` | `{"at"?}` (default now): record that you caught up |
+| `POST /api/v1/episodes/narrate` | `{"id": "ep:…", "force"?}`: the narrator's cited narration of an episode (cached unless `force` or stale); 409 when the narrator is off, 429 over its budget |
+| `GET /api/v1/digest?since=` | plain-text digest of the episodes active since a time (default: your last catch-up), in attention order; deterministic |
 | `GET /api/v1/checks?result=&agent_id=&turn_id=&contract_id=&since=&limit=` | checks, newest first (`result=fail` for violations) |
 | `GET /api/v1/contracts?scope=&scope_ref=&turn_id=&kind=&status=` | contracts |
 | `POST /api/v1/contracts` | `{"scope", "scope_ref", "kind", "text"?, "clause"?, "note"?}`: add a human contract |

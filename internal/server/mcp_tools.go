@@ -96,6 +96,7 @@ func (s *Server) mcpTools() []mcpTool {
 	tools = append(tools, s.mcpProbeTools()...)
 	tools = append(tools, s.mcpTrajectoryTools()...)
 	tools = append(tools, s.mcpStenoTools()...)
+	tools = append(tools, s.mcpStoryTools()...)
 	return append(tools, s.mcpWriteTools(withAgent)...)
 }
 

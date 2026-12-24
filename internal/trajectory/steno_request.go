@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"loom/internal/redact"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -466,6 +467,9 @@ func contractInputs(scope, ref string, c stenoContract) (in []ContractInput, bad
 // turnTitle is a turn's display title from deterministic data: the first
 // line of its prompt, else the session's native title hint.
 func turnTitle(prompt, sessionTitle string) string {
+	if t, ok := taskNotificationTitle(prompt); ok {
+		return redact.ClipHead(t, 120)
+	}
 	line := strings.TrimSpace(prompt)
 	if i := strings.IndexByte(line, '\n'); i >= 0 {
 		line = strings.TrimSpace(line[:i])
@@ -474,6 +478,21 @@ func turnTitle(prompt, sessionTitle string) string {
 		line = strings.TrimSpace(sessionTitle)
 	}
 	return redact.ClipHead(line, 120)
+}
+
+var taskSummary = regexp.MustCompile(`(?s)<summary>(.*?)</summary>`)
+
+// taskNotificationTitle titles a turn that a finished background task
+// started (Claude Code sends "<task-notification>…" as the prompt).
+func taskNotificationTitle(prompt string) (string, bool) {
+	p := strings.TrimSpace(prompt)
+	if !strings.HasPrefix(p, "<task-notification>") {
+		return "", false
+	}
+	if m := taskSummary.FindStringSubmatch(p); m != nil && strings.TrimSpace(m[1]) != "" {
+		return "background task: " + strings.Join(strings.Fields(m[1]), " "), true
+	}
+	return "background task finished", true
 }
 
 const stenoSystemPrompt = `You are Loom's stenographer. Loom observes AI coding agents out of band. For each turn below, and for each of its steps, you write a classical design-by-contract record from the agent's INPUTS only: what the user asked, the observed preconditions, native hints, and the tool calls the agent made (tool name, target and clipped input). You never see tool results, exit codes, outputs or the agent's final message, and you must not guess them. Write what SHOULD be true if the turn and each step did what they were meant to do; a deterministic checker later evaluates the clauses against the recorded effects. You never decide pass or fail.

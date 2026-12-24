@@ -44,6 +44,8 @@ type Server struct {
 	// Settings holds the head settings (stenographer switch and endpoint);
 	// nil disables /api/v1/settings. Never exposed over MCP.
 	Settings *settings.SettingsStore
+	// Narrator writes optional episode narration; nil disables it.
+	Narrator *trajectory.Narrator
 	// Uploader copies dropped files to a site; nil uses Manager.Copier (scp).
 	Uploader fleet.Copier
 	// MCP configures the /mcp endpoint.
@@ -88,6 +90,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/v1/turns", s.turns)
 	mux.HandleFunc("/api/v1/turns/", s.turnByID)
 	mux.HandleFunc("/api/v1/artifacts", s.artifacts)
+	mux.HandleFunc("/api/v1/inbox", s.inbox)
+	mux.HandleFunc("/api/v1/episodes", s.episodes)
+	mux.HandleFunc("/api/v1/episodes/seen", s.episodesSeen)
+	mux.HandleFunc("/api/v1/episodes/narrate", s.episodesNarrate)
+	mux.HandleFunc("/api/v1/digest", s.digest)
 	mux.HandleFunc("/api/v1/steno/status", s.stenoStatusHTTP)
 	mux.HandleFunc("/api/v1/steno/transcribe", s.stenoTranscribeHTTP)
 	mux.HandleFunc("/api/v1/steno/backlog", s.stenoBacklogHTTP)

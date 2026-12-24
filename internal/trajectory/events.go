@@ -124,13 +124,17 @@ func OpenEventLog(path string) (*EventLog, error) {
 		return nil, fmt.Errorf("open event log: %w", err)
 	}
 	w.SetMaxOpenConns(1)
-	if _, err := w.Exec(eventsSchema + trajectorySchema + contractsSchema + stenoSchema); err != nil {
+	if _, err := w.Exec(eventsSchema + trajectorySchema + contractsSchema + stenoSchema + metaSchema + narrationSchema); err != nil {
 		_ = w.Close()
 		return nil, fmt.Errorf("init event log schema: %w", err)
 	}
 	if err := migrateColumns(w); err != nil {
 		_ = w.Close()
 		return nil, fmt.Errorf("migrate event log schema: %w", err)
+	}
+	if err := initInbox(w, time.Now()); err != nil {
+		_ = w.Close()
+		return nil, fmt.Errorf("init inbox schema: %w", err)
 	}
 	if err := restrictDBFiles(path, false); err != nil {
 		_ = w.Close()

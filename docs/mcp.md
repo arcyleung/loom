@@ -66,6 +66,8 @@ Read (always available):
 | `get_turn` | One turn in full: prompt, observed preconditions, outcome and the agent's final message, each step with its effects, and the design-by-contract record of the turn and of each step with check results and evidence. `prev_turn_id`/`next_turn_id` navigate the run. |
 | `list_artifacts` | Effects (file writes/edits, commands, commits, pushes, fetches) newest first, with the agent, turn and step that produced them. `path` takes a path or glob, so *"who last touched serve.sh"* is `path=serve.sh, limit=1`. |
 | `list_violations` | Failed checks, newest first, with the contract, reason and `evidence_seq` |
+| `story_digest` | A plain-text digest since a time (default: the user's last catch-up in the Story view), grouped by attention: waiting for the user, failing checks, aborted, interrupted, running, done. Each episode has a templated headline, goal, warnings, overlaps, first failed check, where it left off and its turn ids. No model writes it. |
+| `list_episodes` | Episodes (runs of related turns by one agent) in a time range with status, headline, goal, warnings, question, moments, first failed check, overlaps, counts, importance and turn ids |
 | `steno_status` | Stenographer state, the master switch and why it is disabled (`switch`, `disabled_reason`), `last_success_at` (finish time of the newest successful job, `null` if none), tokens used today vs the daily budget, last batch, backlog per agent, recent jobs and errors. Never the host or API key. |
 | `run_probe` | Run one allowlisted read-only probe now (file exists/sha256, port listening, process running, git HEAD/clean, loopback HTTP), or re-run a probe contract by `contract_id`. Read-only, so it is available with `MCP_READONLY=true`. |
 

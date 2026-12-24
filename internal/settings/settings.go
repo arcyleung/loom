@@ -36,6 +36,10 @@ type StenoConfig struct {
 	DailyTokens    int64
 	Concurrency    int
 	MaxInputTokens int
+	// Narrator writes optional story narration for episodes (outcome-aware,
+	// unlike the stenographer) through the same endpoint. Off by default.
+	Narrator            bool
+	NarratorDailyTokens int64
 }
 
 // Built-in stenographer defaults (used when neither env nor settings set a
@@ -47,6 +51,7 @@ const (
 	stenoDefaultMaxInputTokens = 24000
 	stenoDefaultConcurrency    = 2
 	stenoDefaultDailyTokens    = 2_000_000
+	narratorDefaultDailyTokens = 200_000
 )
 
 func (c *StenoConfig) ApplyDefaults() {
@@ -68,6 +73,22 @@ func (c *StenoConfig) ApplyDefaults() {
 	if c.DailyTokens <= 0 {
 		c.DailyTokens = stenoDefaultDailyTokens
 	}
+	if c.NarratorDailyTokens <= 0 {
+		c.NarratorDailyTokens = narratorDefaultDailyTokens
+	}
+}
+
+// NarratorBlocker says why the narrator cannot run ("" when it can).
+func (c StenoConfig) NarratorBlocker() string {
+	switch {
+	case !c.Narrator:
+		return "narrator switched off in Settings"
+	case c.Host == "":
+		return "no host configured"
+	case c.Key == "":
+		return "no API key configured"
+	}
+	return ""
 }
 
 // EnableBlocker says why the switch cannot be on with this configuration
@@ -96,6 +117,8 @@ var stenoFields = []struct{ name, env string }{
 	{"daily_tokens", "LOOM_STENOGRAPHER_DAILY_TOKENS"},
 	{"concurrency", "LOOM_STENOGRAPHER_CONCURRENCY"},
 	{"max_input_tokens", "LOOM_STENOGRAPHER_MAX_INPUT_TOKENS"},
+	{"narrator", "LOOM_NARRATOR_ENABLED"},
+	{"narrator_daily_tokens", "LOOM_NARRATOR_DAILY_TOKENS"},
 }
 
 func isStenoField(name string) bool {
@@ -129,16 +152,19 @@ func StenoEnvFromGetenv(getenv func(string) string) (StenoEnv, error) {
 		}
 		env.Set[f.name] = true
 		switch f.name {
-		case "enabled", "websocket":
+		case "enabled", "websocket", "narrator":
 			b, err := strconv.ParseBool(v)
 			if err != nil {
 				errs = append(errs, fmt.Errorf("%s must be true or false", f.env))
 				continue
 			}
-			if f.name == "enabled" {
+			switch f.name {
+			case "enabled":
 				c.Enabled = b
-			} else {
+			case "websocket":
 				c.Websocket = b
+			default:
+				c.Narrator = b
 			}
 		case "host":
 			c.Host = v
@@ -173,6 +199,8 @@ func StenoEnvFromGetenv(getenv func(string) string) (StenoEnv, error) {
 				c.Concurrency = int(n)
 			case "max_input_tokens":
 				c.MaxInputTokens = int(n)
+			case "narrator_daily_tokens":
+				c.NarratorDailyTokens = n
 			}
 		}
 	}
@@ -182,10 +210,11 @@ func StenoEnvFromGetenv(getenv func(string) string) (StenoEnv, error) {
 
 // Validation ranges for saved settings.
 var stenoIntRanges = map[string][2]int64{
-	"every_steps":      {0, 1_000_000},
-	"daily_tokens":     {1000, 10_000_000_000},
-	"concurrency":      {1, 16},
-	"max_input_tokens": {1000, 1_000_000},
+	"every_steps":           {0, 1_000_000},
+	"daily_tokens":          {1000, 10_000_000_000},
+	"concurrency":           {1, 16},
+	"max_input_tokens":      {1000, 1_000_000},
+	"narrator_daily_tokens": {1000, 1_000_000_000},
 }
 
 const (
@@ -197,13 +226,13 @@ const (
 // bool, string or int64. Errors never echo the value (it may be a key).
 func ParseStenoField(name string, raw json.RawMessage) (any, error) {
 	switch name {
-	case "enabled", "websocket":
+	case "enabled", "websocket", "narrator":
 		var b bool
 		if err := json.Unmarshal(raw, &b); err != nil {
 			return nil, fmt.Errorf("%s must be true or false", name)
 		}
 		return b, nil
-	case "every_steps", "daily_tokens", "concurrency", "max_input_tokens":
+	case "every_steps", "daily_tokens", "concurrency", "max_input_tokens", "narrator_daily_tokens":
 		var n int64
 		if err := json.Unmarshal(raw, &n); err != nil {
 			return nil, fmt.Errorf("%s must be an integer", name)
@@ -298,6 +327,10 @@ func applyStenoField(c *StenoConfig, name string, v any) {
 		c.Concurrency = int(v.(int64))
 	case "max_input_tokens":
 		c.MaxInputTokens = int(v.(int64))
+	case "narrator":
+		c.Narrator = v.(bool)
+	case "narrator_daily_tokens":
+		c.NarratorDailyTokens = v.(int64)
 	}
 }
 
@@ -324,6 +357,10 @@ func stenoFieldValue(c StenoConfig, name string) any {
 		return c.Concurrency
 	case "max_input_tokens":
 		return c.MaxInputTokens
+	case "narrator":
+		return c.Narrator
+	case "narrator_daily_tokens":
+		return c.NarratorDailyTokens
 	}
 	return nil
 }

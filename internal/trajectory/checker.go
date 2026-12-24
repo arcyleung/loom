@@ -225,7 +225,39 @@ func matchPath(glob, target, cwd string) bool {
 		g += "/**"
 	}
 	re, err := globRegexp(g)
-	return err == nil && re.MatchString(path.Clean(t))
+	if err == nil && re.MatchString(path.Clean(t)) {
+		return true
+	}
+	// A relative glob may be relative to a different root than the turn's
+	// cwd, typically a git worktree under it (.claude/worktrees/<name>/) or
+	// the repository root when the agent cd'd into a subdirectory. Accept a
+	// target that ends with the glob's path.
+	if rel := path.Clean(glob); !path.IsAbs(rel) && !strings.HasPrefix(glob, "$cwd") && !strings.HasPrefix(rel, "..") {
+		if dirGlob {
+			rel += "/**"
+		}
+		if re, err := globRegexp("**/" + rel); err == nil {
+			return re.MatchString(path.Clean(t))
+		}
+	}
+	return false
+}
+
+// shellMention finds a shell command in scope whose text names the file a
+// glob points at. Programs a command runs (python heredocs, build tools)
+// write files Loom cannot observe, so a missing write is unknown, not a
+// failure, when such a command mentions the file.
+func shellMention(effects []effectFact, glob string) *effectFact {
+	name := path.Base(strings.TrimSuffix(glob, "/"))
+	if name == "" || name == "." || name == "/" || strings.ContainsAny(name, "*?[") {
+		return nil
+	}
+	for i, e := range effects {
+		if e.Kind == EffectExec && strings.Contains(e.Target, name) {
+			return &effects[i]
+		}
+	}
+	return nil
 }
 
 func effectExitOK(e effectFact) (bool, string) {
@@ -249,6 +281,12 @@ func evalClause(c Clause, s evalScope) verdict {
 		for _, e := range s.effects {
 			if isFileEffect(e.Kind) && matchPath(c.Str, e.Target, f.CWD) {
 				return verdict{Result: ResultPass, Seq: e.Seq, StepID: e.StepID, Reason: e.Kind + " " + e.Target}
+			}
+		}
+		if s.ended {
+			if e := shellMention(s.effects, c.Str); e != nil {
+				return verdict{Result: ResultUnknown, Seq: e.Seq, StepID: e.StepID,
+					Reason: "no observed write to " + c.Str + "; a shell command names it (" + redact.ClipHead(e.Target, 80) + "), and writes made inside scripts are not observable"}
 			}
 		}
 		return s.presence("no write to " + c.Str)
