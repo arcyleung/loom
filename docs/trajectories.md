@@ -48,6 +48,20 @@ On each discovery scan, Loom maps every agent pane to its transcript:
 - **Claude Code** is mapped exactly through `~/.claude/sessions/<pid>.json`.
 - **Codex** is mapped through its state database and writer locks. It is
   `ambiguous` only when two active threads share a cwd.
+- **Grok** is mapped exactly through `~/.grok/active_sessions.json` (pid and
+  process start time); its `updates.jsonl` is tailed.
+- **Antigravity (`agy`)** is mapped through the conversation lock file the
+  process holds open; `brain/<id>/.system_generated/logs/transcript_full.jsonl`
+  is tailed.
+
+Known gaps for Grok and agy (checked against Grok 1.0.108 and agy 1.5.26):
+
+- Subagent sessions are not followed, and the git branch is not recorded, so a
+  `branch_is` clause has nothing to check.
+- agy records carry no call ids, so results are matched to calls by order. A
+  turn that leaves a background task running (a dev server, say) stays
+  `running` until the next prompt.
+- Step durations are not recorded.
 
 Ambiguous or unmapped panes are not guessed. They are logged as
 `transcript_mapping` events and get no run. The mapping and the tail run as

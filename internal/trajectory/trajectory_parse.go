@@ -44,6 +44,12 @@ type parseState struct {
 	// CodexTasks is set once a Codex task_started was seen; from then on
 	// turns are delimited by task events only.
 	CodexTasks bool `json:"codex_tasks,omitempty"`
+	// Message is the grok agent message being streamed in chunks.
+	Message string `json:"message,omitempty"`
+	// Calls are agy tool calls awaiting their results, which carry no id and
+	// arrive in call order. Tasks maps agy background task ids to calls.
+	Calls []string          `json:"calls,omitempty"`
+	Tasks map[string]string `json:"tasks,omitempty"`
 }
 
 type turnState struct {
@@ -107,7 +113,7 @@ type trajOp struct {
 
 type trajParser struct {
 	runID  string
-	agent  string // claude | codex
+	agent  string // claude | codex | grok | agy
 	st     *parseState
 	redact bool
 	ops    []trajOp
@@ -146,9 +152,14 @@ func (p *trajParser) parse(data []byte) {
 		if err := json.Unmarshal(line, &r); err != nil {
 			continue
 		}
-		if p.agent == "codex" {
+		switch p.agent {
+		case "codex":
 			p.codexLine(r)
-		} else {
+		case "grok":
+			p.grokLine(r)
+		case "agy":
+			p.agyLine(r)
+		default:
 			p.claudeLine(r)
 		}
 	}

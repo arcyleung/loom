@@ -13,7 +13,9 @@ import (
 // and "idle" once it has returned control to the user.
 //
 // Claude Code and Codex print "esc to interrupt" in their footer only while a
-// turn is running, so the bottom of the visible screen is checked for it.
+// turn is running, Grok "Ctrl+c:cancel" and Antigravity (agy) "esc to cancel",
+// so the bottom of the visible screen is checked for it. agy also shows its
+// marker while it waits at a permission prompt, which counts as idle.
 // Agents without a known marker fall back to "screen changed since the last
 // poll", since their spinners and timers redraw while they work.
 
@@ -37,14 +39,40 @@ type PaneActivity struct {
 
 func ActivityKey(socket, paneID string) string { return socket + "\x00" + paneID }
 
-func agentHasActivityMarker(agent string) bool { return agent == "claude" || agent == "codex" }
+// activityMarkers returns the text that means the agent is working and, for
+// agents that need it, text that overrides it because the agent is waiting for
+// the user. An empty busy marker means the agent has none.
+func activityMarkers(agent string) (busy, waiting string) {
+	switch agent {
+	case "claude", "codex":
+		return activityMarker, ""
+	case "grok":
+		return "ctrl+c:cancel", ""
+	case "agy":
+		return "esc to cancel", "tab amend"
+	}
+	return "", ""
+}
+
+func agentHasActivityMarker(agent string) bool {
+	busy, _ := activityMarkers(agent)
+	return busy != ""
+}
 
 // activityScript prints "ACT|<index>|<marker 0/1>|<checksum>" per target pane.
 func activityScript(targets []Pane) string {
 	var b strings.Builder
 	for i, p := range targets {
-		fmt.Fprintf(&b, "c=$(tmux -S %s capture-pane -p -t %s 2>/dev/null) && { m=0; printf '%%s\\n' \"$c\" | grep -v '^[[:space:]]*$' | tail -n %d | grep -qiF %s && m=1; printf 'ACT|%d|%%s|%%s\\n' \"$m\" \"$(printf '%%s' \"$c\" | cksum | cut -d' ' -f1)\"; }\n",
-			ShellQuote(p.Socket), ShellQuote(p.PaneID), activityMarkerLines, ShellQuote(activityMarker), i)
+		busy, waiting := activityMarkers(p.Agent)
+		if busy == "" {
+			busy = activityMarker
+		}
+		check := fmt.Sprintf("printf '%%s' \"$t\" | grep -qiF %s && m=1; ", ShellQuote(busy))
+		if waiting != "" {
+			check += fmt.Sprintf("printf '%%s' \"$t\" | grep -qiF %s && m=0; ", ShellQuote(waiting))
+		}
+		fmt.Fprintf(&b, "c=$(tmux -S %s capture-pane -p -t %s 2>/dev/null) && { m=0; t=$(printf '%%s\\n' \"$c\" | grep -v '^[[:space:]]*$' | tail -n %d); %sprintf 'ACT|%d|%%s|%%s\\n' \"$m\" \"$(printf '%%s' \"$c\" | cksum | cut -d' ' -f1)\"; }\n",
+			ShellQuote(p.Socket), ShellQuote(p.PaneID), activityMarkerLines, check, i)
 	}
 	b.WriteString("true\n")
 	return b.String()
