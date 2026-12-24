@@ -446,7 +446,10 @@ Each episode card shows:
   valid, or that states a number not found in the facts, and says how many
   it dropped. The narration is shown in italics with the model and time,
   cached on the head, and marked stale when the episode gains turns.
-  **regenerate** writes it again.
+  **regenerate** writes it again;
+- **report**: the episode in postmortem order in the side panel (outcome,
+  impact, what needs attention, goal, then the chronology of key moments
+  and turns), with **copy as text** for an issue or a chat message.
 
 Cards are ordered by attention: needs you, failing, aborted, interrupted,
 running, then done. Within a status, more important episodes come first;
@@ -473,6 +476,8 @@ time axis:
   orange aborted, yellow interrupted, a blue outline while running, with a
   red ring when a check failed;
 - artifacts are ticks (file writes/edits, commits, pushes, fetches);
+- a file write is drawn yellow when another agent also wrote that file in
+  the range (its tooltip names them);
 - violations are red diamonds; more than 10 within 10 minutes in one lane
   collapse into one larger flood marker for the first of them, with the
   count in its tooltip.

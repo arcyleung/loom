@@ -140,7 +140,7 @@ type episodeFail struct {
 
 var (
 	destructiveCmd = regexp.MustCompile(`(?i)\bgit\s+push\b[^;&|\n]*\s(?:-f|--force)\b|\bgit\s+reset\s+--hard\b|\bgit\s+clean\s+-[a-z]*f|\bdrop\s+(?:table|database)\b|\bmkfs\b|\bdd\s+if=`)
-	rmRecursive    = regexp.MustCompile(`\brm\s+((?:-[a-zA-Z]+\s+|--[a-z-]+\s+)+)([^;&|\n]*)`)
+	rmRecursive    = regexp.MustCompile(`(?:^|[;&|(\n]|\bsudo|\bthen|\bdo|\bxargs)\s*(rm\s+((?:-[a-zA-Z]+\s+|--[a-z-]+\s+)+)([^;&|\n]*))`)
 	testRunner     = regexp.MustCompile(`(?i)(?:^|[\s;&|(/])(?:pytest|py\.test|go\s+test|npm\s+(?:run\s+)?test|yarn\s+test|pnpm\s+(?:run\s+)?test|npx\s+(?:jest|vitest)|jest|vitest|cargo\s+test|mvn\s+test|gradle\s+test|make\s+(?:test|check)|ctest|rspec|phpunit|tox|nox|python3?\s+-m\s+(?:pytest|unittest))\b`)
 	commitMsgArg   = regexp.MustCompile(`(?s)\bgit\b[^;&|\n]*?\scommit\b.*?\s-(?:[a-zA-Z]*m|-message(?:=|\s))\s*("(?:[^"\\]|\\.)*"|'[^']*'|\S+)`)
 	vetoPrompt     = regexp.MustCompile(`(?i)^\s*(no\b|nope\b|stop\b|wait\b|revert\b|undo\b|don'?t\b|wrong\b|that'?s (not|wrong)\b)`)
@@ -150,24 +150,36 @@ var (
 // resets, dropped tables, and recursive deletes of anything but temporary or
 // relative build paths.
 func isDestructive(cmd string) bool {
-	if destructiveCmd.MatchString(cmd) {
-		return true
+	_, ok := destructiveFragment(cmd)
+	return ok
+}
+
+// destructiveFragment returns the part of cmd that makes it destructive.
+func destructiveFragment(cmd string) (string, bool) {
+	if m := destructiveCmd.FindString(cmd); m != "" {
+		i := strings.Index(cmd, m)
+		end := i + len(m)
+		if j := strings.IndexAny(cmd[end:], ";&|\n"); j >= 0 {
+			end += j
+		} else {
+			end = len(cmd)
+		}
+		return strings.TrimSpace(cmd[i:end]), true
 	}
 	for _, m := range rmRecursive.FindAllStringSubmatch(cmd, -1) {
-		if !strings.ContainsAny(m[1], "rR") {
+		if !strings.ContainsAny(m[2], "rR") {
 			continue
 		}
-		for _, a := range strings.Fields(m[2]) {
+		for _, a := range strings.Fields(m[3]) {
 			a = strings.Trim(a, `"'`)
 			switch {
-			case a == "/" || a == "~" || a == "*" || a == "." || a == ".." || strings.HasPrefix(a, "~/") || a == "/*":
-				return true
-			case strings.HasPrefix(a, "/") && !strings.HasPrefix(a, "/tmp/") && !strings.HasPrefix(a, "/var/tmp/") && !strings.HasPrefix(a, "/dev/"):
-				return true
+			case a == "/" || a == "~" || a == "*" || a == "." || a == ".." || strings.HasPrefix(a, "~/") || a == "/*",
+				strings.HasPrefix(a, "/") && !strings.HasPrefix(a, "/tmp/") && !strings.HasPrefix(a, "/var/tmp/") && !strings.HasPrefix(a, "/dev/"):
+				return strings.TrimSpace(m[1]), true
 			}
 		}
 	}
-	return false
+	return "", false
 }
 
 const episodeWindow = `(t.ended IS NULL OR t.ended >= ?) AND t.started < ? AND r.agent_id <> ''`
@@ -482,8 +494,8 @@ func buildEpisode(ts []*episodeTurn, brk string, seen time.Time) Episode {
 						moments = append(moments, Moment{Kind: "tests_recovered", Text: "tests pass again: " + redact.ClipHead(key, 50), TurnID: t.TurnID, TS: e.TS, Seq: e.Seq, weight: 4})
 					}
 				}
-				if isDestructive(e.Target) {
-					c := firstLine(e.Target, 100)
+				if frag, ok := destructiveFragment(e.Target); ok {
+					c := firstLine(frag, 100)
 					destructive = append(destructive, c)
 					moments = append(moments, Moment{Kind: "destructive", Text: "ran " + c, TurnID: t.TurnID, TS: e.TS, Seq: e.Seq, weight: 10})
 				}

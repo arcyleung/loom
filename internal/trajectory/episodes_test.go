@@ -146,6 +146,17 @@ func TestEpisodesSegmentAndSummarize(t *testing.T) {
 }
 
 func TestIsDestructiveAndTaskTitle(t *testing.T) {
+	for cmd, want := range map[string]string{
+		"docker run --rm --entrypoint sh img -c '/opt/x'": "",
+		"echo --rm /srv":                              "",
+		"sudo rm -rf /var/lib/app":                    "rm -rf /var/lib/app",
+		"cd /w/repo && rm -rf /w/repo/build && make":  "rm -rf /w/repo/build",
+		"git fetch; git reset --hard origin/main; ls": "git reset --hard origin/main",
+	} {
+		if got, _ := destructiveFragment(cmd); got != want {
+			t.Errorf("destructiveFragment(%q) = %q, want %q", cmd, got, want)
+		}
+	}
 	for cmd, want := range map[string]bool{
 		"rm -rf /tmp/scratch":            false,
 		"rm -rf build dist":              false,
