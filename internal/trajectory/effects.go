@@ -76,6 +76,9 @@ func execEffects(command string, exit *int, ok bool, output string) []effectSpec
 	if !succeeded {
 		return out
 	}
+	for _, p := range shellWrites(command) {
+		out = append(out, effectSpec{Kind: EffectFileWrite, Target: p, Detail: map[string]any{"via": "shell"}})
+	}
 	repo := ""
 	if m := gitDirArg.FindStringSubmatch(command); m != nil {
 		repo = strings.Trim(m[1], `"'`)

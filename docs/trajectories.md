@@ -62,7 +62,7 @@ transcript per scan, and truncation or rotation starts a new run.
 | run | one transcript file of one agent pane (`run-<hex>`) |
 | turn | one user prompt and the agent's work on it (`<run>:t<n>`): prompt, outcome (`done`, `aborted`, `interrupted`, `running`), start/end, cwd, git branch, permission mode, the agent's final message |
 | step | one tool call: tool, target (command, path or URL), clipped input, ok, exit code, duration, error |
-| effect | what a step changed: `file_write`, `file_edit`, `exec` (with exit code), `git_commit` (sha), `git_push`, `fetch`. File, fetch and git effects are recorded only when the step succeeded. |
+| effect | what a step changed: `file_write`, `file_edit`, `exec` (with exit code), `git_commit` (sha), `git_push`, `fetch`. File, fetch and git effects are recorded only when the step succeeded. A successful shell command also gets a `file_write` effect (detail `via: shell`) for each file it visibly writes: output redirections (`>`, `>>`, `2>`, `&>`), `tee`, `sed -i`, and `cp`/`mv`/`install`/`touch` destinations, with paths resolved through `cd` in the same command. Heredoc bodies are skipped. Files written by programs the command runs (a Python script, a build tool) are not visible. |
 
 A turn's title is the first line of its prompt, or else the session's native
 title. Transcript text is redacted and clipped before it is stored (see
@@ -175,6 +175,22 @@ the matching agents' running turns. It writes one check per (contract, agent,
 turn), and rewrites a check only when its result, evidence or reason changes.
 Invariants are checked inside the ingest transaction, so violations appear
 within one scan, without waiting for the stenographer.
+
+Paths in clauses: a glob without a slash matches the file name. A relative
+glob is relative to the turn's cwd, and also matches any written path that
+ends with it, so `webui/app.js` matches an edit under a git worktree such as
+`.claude/worktrees/<name>/webui/app.js`. Absolute and `$cwd` globs match
+exactly.
+
+Unobservable writes: when a `file_written` clause finds no matching write but
+a shell command in its scope names the file, for example a Python heredoc
+that rewrites it, the result is `unknown` rather than `fail`. Loom cannot see
+writes made inside scripts.
+
+When effect extraction or clause evaluation changes, the head migrates
+existing data once at startup in the background (logged as `checks
+migrated`): it backfills effects for recorded steps and re-checks every
+ended turn. The version reached is kept in the `loom_meta` table.
 
 ## Probes
 

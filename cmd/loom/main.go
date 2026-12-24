@@ -73,6 +73,14 @@ func main() {
 	}
 	defer events.Close()
 	srv.Events = events
+	go func() {
+		res, err := events.MigrateChecks(context.Background())
+		if err != nil {
+			logger.Warn("check migration failed; it is retried on the next start", "error", err)
+		} else if res.Ran {
+			logger.Info("checks migrated", "shell_writes_added", res.ShellWrites, "turns_rechecked", res.Turns)
+		}
+	}()
 	srv.MCP = server.MCPOptions{Enabled: *mcpEnabled, ReadOnly: *mcpReadOnly}
 	if *mcpEnabled {
 		logger.Info("mcp endpoint enabled", "path", "/mcp", "readonly", *mcpReadOnly)
