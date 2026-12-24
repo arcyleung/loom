@@ -74,7 +74,8 @@ type Episode struct {
 	Moments      []Moment      `json:"moments"`
 	FirstFail    *FailNote     `json:"first_fail,omitempty"`
 	Overlaps     []FileOverlap `json:"overlaps,omitempty"`
-	NewTurns     int           `json:"new_turns"` // turns that ended after last_seen
+	NewTurns     int           `json:"new_turns"`           // turns that ended after last_seen
+	Narration    *Narration    `json:"narration,omitempty"` // cached narrator prose, if any
 }
 
 // Moment is a key event inside an episode, linked to its turn.

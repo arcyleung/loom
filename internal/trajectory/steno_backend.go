@@ -167,6 +167,10 @@ func leadingNumber(s string) string {
 type chatBackend struct {
 	host, key, model string
 	client           *http.Client
+	// schemaName/schema override the strict output schema (default: the
+	// stenographer's).
+	schemaName string
+	schema     map[string]any
 }
 
 func (b *chatBackend) name() string { return "chat" }
@@ -182,12 +186,26 @@ func (b *chatBackend) chatRequestBody(req stenoRequest) map[string]any {
 		"response_format": map[string]any{
 			"type": "json_schema",
 			"json_schema": map[string]any{
-				"name":   "loom_stenographer",
+				"name":   b.schemaNameOr(),
 				"strict": true,
-				"schema": stenoOutputSchema(),
+				"schema": b.schemaOr(),
 			},
 		},
 	}
+}
+
+func (b *chatBackend) schemaNameOr() string {
+	if b.schemaName != "" {
+		return b.schemaName
+	}
+	return "loom_stenographer"
+}
+
+func (b *chatBackend) schemaOr() map[string]any {
+	if b.schema != nil {
+		return b.schema
+	}
+	return stenoOutputSchema()
 }
 
 func (b *chatBackend) complete(ctx context.Context, req stenoRequest) (stenoReply, error) {

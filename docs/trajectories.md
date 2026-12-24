@@ -326,6 +326,13 @@ its env default.
   assignments, `--password`-style flags, URL passwords and common API key
   formats. Redaction is pattern-based and deliberately over-eager. Text is
   also clipped to small sizes.
+- **Narrator.** Off unless the `narrator` setting is on. When you click
+  **narrate** on a Story card, it sends that episode's facts to the
+  stenographer's endpoint: the templated headline and counts, the prompts
+  (first 500 characters), the agents' final messages (900 characters), key
+  moments and warnings. Unlike the stenographer it sees outcomes. Text is
+  redacted as above. It has its own daily token budget
+  (`narrator_daily_tokens`, default 200,000).
 - **Raw spool.** The raw transcript bytes are kept in `/data/raw` only until
   their turns are transcribed. They are then discarded (`raw_discarded`),
   and the parsed, redacted rows stay. `LOOM_RAW_MAX_MB` caps the spool even
@@ -430,7 +437,16 @@ Each episode card shows:
 - where the agent left off (the end of its final message, or what it is
   working on);
 - counts, then the files written. Click a file to see every recorded write
-  to it, by any agent, in the side panel.
+  to it, by any agent, in the side panel;
+- with the narrator switched on in Settings, a **narrate** button. It writes
+  two to five plain sentences about the episode, plus "Means" and "Next"
+  lines. Every sentence cites the facts it rests on (`[T2]` is turn 2, `[M1]`
+  a key moment, `[F1]` the first failed check, `[Q]` the question); click a
+  citation to open its turn. The head discards a sentence that cites nothing
+  valid, or that states a number not found in the facts, and says how many
+  it dropped. The narration is shown in italics with the model and time,
+  cached on the head, and marked stale when the episode gains turns.
+  **regenerate** writes it again.
 
 Cards are ordered by attention: needs you, failing, aborted, interrupted,
 running, then done. Within a status, more important episodes come first;
@@ -481,7 +497,8 @@ the codex backend without a codex executable), and the last successful
 transcription (absolute time and how long ago, or `never`), state, tokens
 today and backlog. Below it, the endpoint: host, API key, backend (`chat` or
 `codex`), model, websocket (codex only), interval, every N steps, daily token
-budget, concurrency and max input tokens. Each field shows whether its value
+budget, concurrency and max input tokens, then the narrator switch and its
+daily token budget (see Privacy). Each field shows whether its value
 was **saved**, comes from **env**, or is the built-in **default**; saved
 fields have **reset** to return to the env default. The key field is
 write-only: it shows `set · saved`, `set · env` or `not set`; leaving it
@@ -537,6 +554,8 @@ $LOOM_TOKEN`.
 | `POST /api/v1/inbox` | `{"action": "read\|unread", "turn_ids": [...]}` (1–500 ids; unknown ids are ignored) or `{"action": "read_all"}` |
 | `GET /api/v1/episodes?since=&until=&agent_id=&gap=` | episodes of the turns active in the range (default the last 24h; `gap` default 30m): status, break reason, turn ids, counts, files, goal, templated `headline`, `why`, `left_off`, `question`, `importance`, `uncommitted`, `moments`, `first_fail`, `overlaps`, `new_turns`; plus `last_seen` |
 | `POST /api/v1/episodes/seen` | `{"at"?}` (default now): record that you caught up |
+| `POST /api/v1/episodes/narrate` | `{"id": "ep:…", "force"?}`: the narrator's cited narration of an episode (cached unless `force` or stale); 409 when the narrator is off, 429 over its budget |
+| `GET /api/v1/digest?since=` | plain-text digest of the episodes active since a time (default: your last catch-up), in attention order; deterministic |
 | `GET /api/v1/checks?result=&agent_id=&turn_id=&contract_id=&since=&limit=` | checks, newest first (`result=fail` for violations) |
 | `GET /api/v1/contracts?scope=&scope_ref=&turn_id=&kind=&status=` | contracts |
 | `POST /api/v1/contracts` | `{"scope", "scope_ref", "kind", "text"?, "clause"?, "note"?}`: add a human contract |

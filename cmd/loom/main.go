@@ -136,6 +136,7 @@ func main() {
 	steno.Reconfigure(settings.StenoConfig())
 	settings.OnStenoChange(steno.Reconfigure)
 	srv.Steno = steno
+	srv.Narrator = trajectory.NewNarrator(events, trajectory.NarratorOptions{Config: settings.StenoConfig})
 	steno.Start(ctx)
 	defer steno.Close()
 	if st, err := steno.Status(ctx); err == nil {

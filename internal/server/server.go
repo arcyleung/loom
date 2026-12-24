@@ -44,6 +44,8 @@ type Server struct {
 	// Settings holds the head settings (stenographer switch and endpoint);
 	// nil disables /api/v1/settings. Never exposed over MCP.
 	Settings *settings.SettingsStore
+	// Narrator writes optional episode narration; nil disables it.
+	Narrator *trajectory.Narrator
 	// MCP configures the /mcp endpoint.
 	MCP         MCPOptions
 	mcpSessions mcpSessions
@@ -89,6 +91,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/v1/inbox", s.inbox)
 	mux.HandleFunc("/api/v1/episodes", s.episodes)
 	mux.HandleFunc("/api/v1/episodes/seen", s.episodesSeen)
+	mux.HandleFunc("/api/v1/episodes/narrate", s.episodesNarrate)
+	mux.HandleFunc("/api/v1/digest", s.digest)
 	mux.HandleFunc("/api/v1/steno/status", s.stenoStatusHTTP)
 	mux.HandleFunc("/api/v1/steno/transcribe", s.stenoTranscribeHTTP)
 	mux.HandleFunc("/api/v1/steno/backlog", s.stenoBacklogHTTP)
