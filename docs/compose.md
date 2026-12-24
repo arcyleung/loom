@@ -64,6 +64,31 @@ to search topics, notes, tags, paths and the event log.
 The head also serves an MCP endpoint at `/mcp`, read-only by default; see
 [mcp.md](mcp.md).
 
+## Uploading files to an agent
+
+Drag one or more files from your desktop onto an agent (or a session or pane
+in the tmux view) in the left sidebar. The row is highlighted while you hover;
+the files go to that agent's current working directory, which the head takes
+from its latest discovery scan (hover a row to see it). A line under the tree
+shows progress and then, per file, the result; click it to dismiss.
+
+The head streams the upload into a private temp directory (`mktemp`, mode
+0700) and copies it to the site with `scp` over the same SSH key, known-hosts
+file and connection-sharing socket as discovery, via a fresh `/tmp/loom-upload.*`
+directory on the site. Then each file is created with noclobber in the agent's
+directory. Both temp directories are always removed.
+
+- An existing file is never overwritten; that file is reported as `exists`
+  and the others are still copied.
+- One upload is limited to 100 MB and 64 files. Names must be plain file
+  names (no `/`, `\`, `.`, `..` or control characters). Folders are skipped.
+- Each upload is recorded in the event log as kind `upload` (site, agent,
+  cwd, file names, sizes and outcomes; never file contents).
+
+| Endpoint | Purpose |
+|---|---|
+| `POST /api/v1/sites/{site}/upload?socket_id=&pane_id=` | multipart body with one or more `file` parts; copies them into the agent pane's cwd. Returns `results: [{name, size, status: uploaded\|exists\|error, error?}]` and `cwd`; `404` for an unknown pane, `409` when its cwd is not known yet, `413` over the size limit (nothing is copied), `502` when the copy to the site failed |
+
 ## Trajectories and the stenographer
 
 By default the head also tails each agent's transcript over SSH (read-only;

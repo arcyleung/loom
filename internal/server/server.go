@@ -44,6 +44,8 @@ type Server struct {
 	// Settings holds the head settings (stenographer switch and endpoint);
 	// nil disables /api/v1/settings. Never exposed over MCP.
 	Settings *settings.SettingsStore
+	// Uploader copies dropped files to a site; nil uses Manager.Copier (scp).
+	Uploader fleet.Copier
 	// MCP configures the /mcp endpoint.
 	MCP         MCPOptions
 	mcpSessions mcpSessions
@@ -312,6 +314,10 @@ func (s *Server) siteAction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"status": "refreshed"})
+		return
+	}
+	if action == "upload" {
+		s.upload(w, r, siteID)
 		return
 	}
 	if action == "tags" && r.Method == http.MethodPost {

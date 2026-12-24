@@ -36,18 +36,9 @@ func (r SSHRunner) Run(ctx context.Context, site Site, remoteCommand string) ([]
 	if bin == "" {
 		bin = "ssh"
 	}
-	args := []string{"-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=2", "-o", "StrictHostKeyChecking=yes"}
-	if r.ControlDir != "" {
-		args = append(args, "-o", "ControlMaster=auto", "-o", "ControlPath="+filepath.Join(r.ControlDir, "cm-%C"), "-o", "ControlPersist=60")
-	}
+	args := sshOptions(site, r.ControlDir)
 	if site.Port != 22 {
 		args = append(args, "-p", strconv.Itoa(site.Port))
-	}
-	if site.IdentityFile != "" {
-		args = append(args, "-i", site.IdentityFile)
-	}
-	if site.KnownHostsFile != "" {
-		args = append(args, "-o", "UserKnownHostsFile="+site.KnownHostsFile)
 	}
 	args = append(args, site.Address(), remoteCommand)
 	out, err := exec.CommandContext(ctx, bin, args...).Output()
@@ -58,6 +49,23 @@ func (r SSHRunner) Run(ctx context.Context, site Site, remoteCommand string) ([]
 		return nil, fmt.Errorf("ssh %s: %w", site.ID, err)
 	}
 	return out, nil
+}
+
+// sshOptions are the ssh options shared by SSHRunner and SCPCopier (scp
+// passes -o and -i through to ssh). The port flag differs (-p vs -P), so the
+// caller adds it.
+func sshOptions(site Site, controlDir string) []string {
+	args := []string{"-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=2", "-o", "StrictHostKeyChecking=yes"}
+	if controlDir != "" {
+		args = append(args, "-o", "ControlMaster=auto", "-o", "ControlPath="+filepath.Join(controlDir, "cm-%C"), "-o", "ControlPersist=60")
+	}
+	if site.IdentityFile != "" {
+		args = append(args, "-i", site.IdentityFile)
+	}
+	if site.KnownHostsFile != "" {
+		args = append(args, "-o", "UserKnownHostsFile="+site.KnownHostsFile)
+	}
+	return args
 }
 
 type Process struct {

@@ -34,4 +34,5 @@ const (
 	EventSessionEnd   = "session_end"
 	EventSiteStatus   = "site_status"
 	EventSettings     = "settings"
+	EventUpload       = "upload"
 )
