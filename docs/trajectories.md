@@ -388,13 +388,68 @@ list, and **mark all read** clears it. Opening a row (click, Enter, or
 every browser sees the same inbox. A new event log starts with the last 24h
 unread and older turns read.
 
-**Timeline tab.** Each agent gets a lane (site · session · agent kind) over a
+**Timeline tab.** Three views over the selected range (1h, 6h, 24h or 7d),
+switched with **Story** / **Lanes** / **Raw**. Your last choice is
+remembered.
+
+*Story* (the default) groups each agent's consecutive turns into
+**episodes**. A new episode starts:
+
+- after 30 idle minutes;
+- when the working directory or git branch changes;
+- after a push;
+- when the prompt source changes (typed in the terminal vs sent through
+  Loom).
+
+No LLM is involved, so every number is counted from effects and checks.
+At the top, a fleet strip shows one chip per agent with a mini timeline of
+its episodes (red failing, orange aborted, yellow interrupted, blue
+running, grey done). Click a chip to show only that agent.
+
+Each episode card shows:
+
+- status, agent, time range and why the episode started (`idle 2h`,
+  `switched to branch …`), plus a `N new` badge for turns since you last
+  caught up;
+- a templated headline, outcome first, for example `Edited 4 files in
+  auth, committed, pushed; 2 of 14 checks fail`;
+- `⚠` lines for what needs attention: a destructive command (force push,
+  hard reset, dropped table, `rm -rf` outside temporary paths), a push
+  while checks fail, files changed after the last commit, an aborted or
+  interrupted last turn;
+- `⇄` lines for files another agent also wrote in the range;
+- the goal (the first prompt a person wrote) and the first failed check,
+  with the others counted as `+N more`;
+- key moments (pushes, commits, user vetoes such as "no…" or "revert…",
+  destructive commands, aborts), each opening its turn;
+- where the agent left off (the end of its final message, or what it is
+  working on);
+- counts.
+
+Cards are ordered by attention: failing, aborted, interrupted, running,
+then done. Routine done episodes fold to one line; click to expand.
+
+**While you were away** appears above the cards when you have been away
+for 15 minutes or more and turns ended since you last caught up. It groups
+those episodes as failing checks, aborted or interrupted, uncommitted
+changes and still running, counts the ones that finished cleanly, and ends
+with a line saying that is everything. **mark caught up** records the time
+on the head (shared by all browsers). **catch me up** shows the sheet
+again.
+
+*Lanes* is the per-agent lane view described next. *Raw* lists the newest
+300 events unsummarized; click a row with a turn to open it.
+
+In the Lanes view each agent gets a lane (site · session · agent kind) over a
 time axis:
 
-- turns are bars colored by outcome (green done, orange aborted, yellow
-  interrupted, blue running), with a red ring when a check failed;
+- turns are bars colored by outcome: grey done (normal work stays quiet),
+  orange aborted, yellow interrupted, a blue outline while running, with a
+  red ring when a check failed;
 - artifacts are ticks (file writes/edits, commits, pushes, fetches);
-- violations are red diamonds.
+- violations are red diamonds; more than 10 within 10 minutes in one lane
+  collapse into one larger flood marker for the first of them, with the
+  count in its tooltip.
 
 Pick a range of 1h, 6h, 24h or 7d, or drag across the lanes to zoom into a
 range (**reset zoom** returns). Short turns that would overlap are drawn as
@@ -470,6 +525,8 @@ $LOOM_TOKEN`.
 | `GET /api/v1/artifacts?kind=&path=&agent_id=&site_id=&turn_id=&since=&until=&limit=` | effects, newest first (limit 50, max 1000) |
 | `GET /api/v1/inbox?filter=unread\|all&agent_id=&before=&limit=` | finished turns newest first, each with `read`, `kind` (`turn_ended`) and `preview` (start of the final message); also `unread` (total), `read_before` (watermark) and `more`; page with `before` = the last item's `ended` (limit 50, max 200) |
 | `POST /api/v1/inbox` | `{"action": "read\|unread", "turn_ids": [...]}` (1–500 ids; unknown ids are ignored) or `{"action": "read_all"}` |
+| `GET /api/v1/episodes?since=&until=&agent_id=&gap=` | episodes of the turns active in the range (default the last 24h; `gap` default 30m): status, break reason, turn ids, counts, files, goal, templated `headline`, `why`, `left_off`, `uncommitted`, `moments`, `first_fail`, `overlaps`, `new_turns`; plus `last_seen` |
+| `POST /api/v1/episodes/seen` | `{"at"?}` (default now): record that you caught up |
 | `GET /api/v1/checks?result=&agent_id=&turn_id=&contract_id=&since=&limit=` | checks, newest first (`result=fail` for violations) |
 | `GET /api/v1/contracts?scope=&scope_ref=&turn_id=&kind=&status=` | contracts |
 | `POST /api/v1/contracts` | `{"scope", "scope_ref", "kind", "text"?, "clause"?, "note"?}`: add a human contract |
