@@ -68,6 +68,46 @@ func TestParseDiscoveryTitleAndCWD(t *testing.T) {
 	}
 }
 
+func TestParseDiscoveryDeletedCWD(t *testing.T) {
+	// Real output from a pane whose shell sat in a MooseFS directory when the
+	// FUSE mount was replaced: the kernel reports the path relative to the
+	// detached mount and appends " (deleted)".
+	output := "SOCKET\t/tmp/tmux-0/default\n" +
+		"PANE|$1|1|@1|claude|%20|4105861|claude||loom-dev\n" +
+		"PANE|$1|1|@1|claude|%21|3081270|bash||\n" +
+		"CWD|%20|/arthur/loom (deleted)\n" +
+		"CWD|%21|/srv/a (deleted)/b\n"
+	d, err := ParseDiscovery(output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := d.Panes[0]; got.CWD != "/arthur/loom" || !got.CWDDeleted {
+		t.Fatalf("deleted cwd not normalized: %#v", got)
+	}
+	if got := d.Panes[1]; got.CWD != "/srv/a (deleted)/b" || got.CWDDeleted {
+		t.Fatalf("suffix only counts at the end: %#v", got)
+	}
+}
+
+func TestNormalizeCWD(t *testing.T) {
+	for _, c := range []struct {
+		in, want string
+		deleted  bool
+	}{
+		{"/work/repo", "/work/repo", false},
+		{"/work/repo (deleted)", "/work/repo", true},
+		{"/ (deleted)", "/", true},
+		{"/a b (deleted) (deleted)", "/a b (deleted)", true},
+		{" (deleted)", " (deleted)", false},
+		{"", "", false},
+	} {
+		got, del := NormalizeCWD(c.in)
+		if got != c.want || del != c.deleted {
+			t.Errorf("NormalizeCWD(%q) = %q, %v; want %q, %v", c.in, got, del, c.want, c.deleted)
+		}
+	}
+}
+
 func TestParseDiscoveryServerPID(t *testing.T) {
 	output := "SOCKET\t/tmp/tmux-0/default\n" +
 		"PANE|$0|work|@0|main|%3|100|claude||\n" +

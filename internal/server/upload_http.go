@@ -130,6 +130,9 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request, siteID string) {
 		if err == nil && len(res) != len(files) {
 			err = fmt.Errorf("copier returned %d results for %d files", len(res), len(files))
 		}
+		if pane.CWDDeleted && errors.Is(err, fleet.ErrUploadDirMissing) {
+			err = errCWDDeleted{cwd}
+		}
 		copyErr = err
 		for i, ri := range staged {
 			if err != nil {
@@ -142,12 +145,34 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request, siteID string) {
 	agentID := fleet.SessionNodeID(site.ID, pane.Socket, pane.SessionName)
 	s.logUpload(site, agentID, pane, cwd, results)
 	body := map[string]any{"schema": "loom.v1", "site_id": site.ID, "agent_id": agentID, "cwd": cwd, "results": results}
-	if copyErr != nil {
+	if pane.CWDDeleted {
+		body["cwd_deleted"] = true
+	}
+	var deleted errCWDDeleted
+	switch {
+	case errors.As(copyErr, &deleted):
+		body["error"], body["message"] = "cwd_deleted", copyErr.Error()
+		writeJSON(w, http.StatusConflict, body)
+		return
+	case copyErr != nil:
 		body["error"], body["message"] = "upload_failed", copyErr.Error()
 		writeJSON(w, http.StatusBadGateway, body)
 		return
+	case pane.CWDDeleted && len(files) > 0:
+		body["notice"] = "the agent's working directory was deleted and a directory now exists at the same path; the files went there: " + cwd
 	}
 	writeJSON(w, http.StatusOK, body)
+}
+
+// errCWDDeleted means the pane's working directory was deleted (Linux showed
+// it as "<path> (deleted)") and nothing exists at that path any more, so
+// there is nowhere sensible to put the files. This also happens when the
+// directory's filesystem was remounted: the kernel then reports the path
+// relative to the old mount, which need not exist.
+type errCWDDeleted struct{ cwd string }
+
+func (e errCWDDeleted) Error() string {
+	return "the agent's working directory was deleted: " + e.cwd + "; cd the agent somewhere that exists"
 }
 
 // partFileName returns the raw filename parameter. mime/multipart's
@@ -211,7 +236,12 @@ func (s *Server) logUpload(site fleet.Site, agentID string, pane fleet.Pane, cwd
 		attrs = append(attrs, a)
 	}
 	text := fmt.Sprintf("uploaded %d of %d files to %s: %s", ok, len(results), cwd, strings.Join(names, ", "))
-	s.Log.Info("upload", "site", site.ID, "agent", agentID, "pane", pane.PaneID, "cwd", cwd, "uploaded", ok, "files", len(results))
+	attrsAll := map[string]any{"cwd": cwd, "session": pane.SessionName, "files": attrs}
+	if pane.CWDDeleted {
+		text += " (the agent's working directory was deleted)"
+		attrsAll["cwd_deleted"] = true
+	}
+	s.Log.Info("upload", "site", site.ID, "agent", agentID, "pane", pane.PaneID, "cwd", cwd, "cwd_deleted", pane.CWDDeleted, "uploaded", ok, "files", len(results))
 	s.RecordEvents([]event.Event{{SiteID: site.ID, AgentID: agentID, PaneID: pane.PaneID, Kind: event.EventUpload, Source: "ui", Actor: "human", Text: truncateRunes(text, 2000),
-		Attrs: map[string]any{"cwd": cwd, "session": pane.SessionName, "files": attrs}}})
+		Attrs: attrsAll}})
 }

@@ -2,6 +2,7 @@ package fleet
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os/exec"
 	"path"
@@ -81,11 +82,23 @@ func SanitizeUploadName(name string) (string, error) {
 // rejected before the path is handed to scp.
 var remoteTempPattern = regexp.MustCompile(`^/tmp/loom-upload\.[A-Za-z0-9]{10}$`)
 
+// ErrUploadDirMissing is matched (errors.Is) by a Copier error meaning the
+// target directory does not exist on the site; nothing was copied.
+var ErrUploadDirMissing = errors.New(dirMissingMessage)
+
+const dirMissingMessage = "target directory does not exist"
+
+type uploadDirMissingError struct{ err error }
+
+func (e uploadDirMissingError) Error() string        { return e.err.Error() }
+func (e uploadDirMissingError) Unwrap() error        { return e.err }
+func (e uploadDirMissingError) Is(target error) bool { return target == ErrUploadDirMissing }
+
 // remoteMkTempCommand checks that dir is a writable directory and prints a
 // fresh private temp dir.
 func remoteMkTempCommand(dir string) string {
 	q := ShellQuote(dir)
-	return "if [ ! -d " + q + " ]; then echo 'target directory does not exist' >&2; exit 3; fi; " +
+	return "if [ ! -d " + q + " ]; then echo '" + dirMissingMessage + "' >&2; exit 3; fi; " +
 		"if [ ! -w " + q + " ]; then echo 'target directory is not writable' >&2; exit 3; fi; " +
 		"umask 077 && mktemp -d /tmp/loom-upload.XXXXXXXXXX"
 }
@@ -154,6 +167,9 @@ func (c SCPCopier) Upload(ctx context.Context, site Site, dir string, files []Up
 	}
 	out, err := c.Runner.Run(ctx, site, remoteMkTempCommand(dir))
 	if err != nil {
+		if strings.Contains(err.Error(), dirMissingMessage) {
+			return nil, uploadDirMissingError{err}
+		}
 		return nil, err
 	}
 	tmp := strings.TrimSpace(string(out))

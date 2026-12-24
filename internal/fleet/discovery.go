@@ -86,8 +86,14 @@ type Pane struct {
 	Agent          string `json:"agent,omitempty"`
 	Color          string `json:"color,omitempty"`
 	Tag            string `json:"tag,omitempty"`
-	// CWD is the working directory of the pane's foreground process.
+	// CWD is the working directory of the pane's foreground process, without
+	// the " (deleted)" suffix Linux adds when that directory is gone.
 	CWD string `json:"cwd,omitempty"`
+	// CWDDeleted reports that the kernel marked the working directory as
+	// deleted: it was removed (and perhaps recreated since) or its filesystem
+	// was unmounted, e.g. by a FUSE remount. CWD may then not exist, or may
+	// name a different directory than the one the process is in.
+	CWDDeleted bool `json:"cwd_deleted,omitempty"`
 	// ServerPID is the pid of the tmux server (#{pid}). Pane ids restart from
 	// %0 when the server restarts, so (site, socket, ServerPID, PaneID) is the
 	// stable pane key.
@@ -197,7 +203,7 @@ func ParseDiscovery(output string) (Discovery, error) {
 	}
 	for i := range d.Panes {
 		key := d.Panes[i].Socket + "\x00" + d.Panes[i].PaneID
-		d.Panes[i].CWD = cwds[key]
+		d.Panes[i].CWD, d.Panes[i].CWDDeleted = NormalizeCWD(cwds[key])
 		d.Panes[i].ServerPID = serverPIDs[key]
 		d.Panes[i].Title = cleanPaneTitle(titles[key], hostname, d.Panes[i].Tag, d.Panes[i].CWD)
 	}
@@ -218,6 +224,19 @@ func ParseDiscovery(output string) (Discovery, error) {
 		}
 	}
 	return d, nil
+}
+
+// deletedSuffix is what Linux appends to a /proc/PID/cwd link (and so to
+// tmux's #{pane_current_path}) whose directory no longer exists.
+const deletedSuffix = " (deleted)"
+
+// NormalizeCWD strips the " (deleted)" suffix from a working directory read
+// from /proc and reports whether it was there.
+func NormalizeCWD(cwd string) (string, bool) {
+	if p, ok := strings.CutSuffix(cwd, deletedSuffix); ok && strings.HasPrefix(p, "/") {
+		return p, true
+	}
+	return cwd, false
 }
 
 func recognizedAgent(command string) string {
