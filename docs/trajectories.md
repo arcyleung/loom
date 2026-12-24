@@ -413,26 +413,36 @@ Each episode card shows:
   caught up;
 - a templated headline, outcome first, for example `Edited 4 files in
   auth, committed, pushed; 2 of 14 checks fail`;
+- `? asks:` with the question the agent's latest episode ended with; the
+  episode's status is then **needs you**;
 - `⚠` lines for what needs attention: a destructive command (force push,
   hard reset, dropped table, `rm -rf` outside temporary paths), a push
   while checks fail, files changed after the last commit, an aborted or
-  interrupted last turn;
+  interrupted last turn, the same command failing three or more times,
+  tests still failing at the end;
 - `⇄` lines for files another agent also wrote in the range;
 - the goal (the first prompt a person wrote) and the first failed check,
   with the others counted as `+N more`;
-- key moments (pushes, commits, user vetoes such as "no…" or "revert…",
-  destructive commands, aborts), each opening its turn;
+- key moments, each opening its turn: pushes, commits (with the subject
+  from `-m`), tests failing and passing again (pytest, go test, npm test,
+  cargo test and similar), user vetoes such as "no…" or "revert…",
+  destructive commands, aborts, and turns longer than 45 minutes;
 - where the agent left off (the end of its final message, or what it is
   working on);
-- counts.
+- counts, then the files written. Click a file to see every recorded write
+  to it, by any agent, in the side panel.
 
-Cards are ordered by attention: failing, aborted, interrupted, running,
-then done. Routine done episodes fold to one line; click to expand.
+Cards are ordered by attention: needs you, failing, aborted, interrupted,
+running, then done. Within a status, more important episodes come first;
+the importance sums the weights of the key moments and warnings. Routine
+done episodes fold to one line; click to expand. Keys: `j`/`k` move between
+episodes, Enter opens the last turn (or expands a folded one), `o` the first
+turn, `c` shows the catch-up sheet, `m` marks caught up.
 
 **While you were away** appears above the cards when you have been away
 for 15 minutes or more and turns ended since you last caught up. It groups
-those episodes as failing checks, aborted or interrupted, uncommitted
-changes and still running, counts the ones that finished cleanly, and ends
+those episodes as waiting for you, failing checks, aborted or interrupted,
+uncommitted changes and still running, counts the ones that finished cleanly, and ends
 with a line saying that is everything. **mark caught up** records the time
 on the head (shared by all browsers). **catch me up** shows the sheet
 again.
@@ -525,7 +535,7 @@ $LOOM_TOKEN`.
 | `GET /api/v1/artifacts?kind=&path=&agent_id=&site_id=&turn_id=&since=&until=&limit=` | effects, newest first (limit 50, max 1000) |
 | `GET /api/v1/inbox?filter=unread\|all&agent_id=&before=&limit=` | finished turns newest first, each with `read`, `kind` (`turn_ended`) and `preview` (start of the final message); also `unread` (total), `read_before` (watermark) and `more`; page with `before` = the last item's `ended` (limit 50, max 200) |
 | `POST /api/v1/inbox` | `{"action": "read\|unread", "turn_ids": [...]}` (1–500 ids; unknown ids are ignored) or `{"action": "read_all"}` |
-| `GET /api/v1/episodes?since=&until=&agent_id=&gap=` | episodes of the turns active in the range (default the last 24h; `gap` default 30m): status, break reason, turn ids, counts, files, goal, templated `headline`, `why`, `left_off`, `uncommitted`, `moments`, `first_fail`, `overlaps`, `new_turns`; plus `last_seen` |
+| `GET /api/v1/episodes?since=&until=&agent_id=&gap=` | episodes of the turns active in the range (default the last 24h; `gap` default 30m): status, break reason, turn ids, counts, files, goal, templated `headline`, `why`, `left_off`, `question`, `importance`, `uncommitted`, `moments`, `first_fail`, `overlaps`, `new_turns`; plus `last_seen` |
 | `POST /api/v1/episodes/seen` | `{"at"?}` (default now): record that you caught up |
 | `GET /api/v1/checks?result=&agent_id=&turn_id=&contract_id=&since=&limit=` | checks, newest first (`result=fail` for violations) |
 | `GET /api/v1/contracts?scope=&scope_ref=&turn_id=&kind=&status=` | contracts |

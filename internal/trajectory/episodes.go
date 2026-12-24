@@ -33,6 +33,7 @@ const (
 
 // Episode statuses, in attention order.
 const (
+	EpisodeNeedsYou    = "needs_you" // finished by asking the user something
 	EpisodeFailing     = "failing"
 	EpisodeAborted     = "aborted"
 	EpisodeInterrupted = "interrupted"
@@ -67,7 +68,9 @@ type Episode struct {
 	Why          []string      `json:"why"`
 	LeftOff      string        `json:"left_off,omitempty"`
 	LeftOffTurn  string        `json:"left_off_turn,omitempty"`
-	Uncommitted  int           `json:"uncommitted"` // files written after the last commit
+	Uncommitted  int           `json:"uncommitted"`        // files written after the last commit
+	Question     string        `json:"question,omitempty"` // the question the last turn ended with
+	Importance   int           `json:"importance"`         // sum of key-moment and warning weights
 	Moments      []Moment      `json:"moments"`
 	FirstFail    *FailNote     `json:"first_fail,omitempty"`
 	Overlaps     []FileOverlap `json:"overlaps,omitempty"`
@@ -76,7 +79,7 @@ type Episode struct {
 
 // Moment is a key event inside an episode, linked to its turn.
 type Moment struct {
-	Kind   string    `json:"kind"` // push, commit, check_failed, aborted, interrupted, user_veto, destructive
+	Kind   string    `json:"kind"` // push, commit, check_failed, tests_failed, tests_recovered, aborted, interrupted, user_veto, destructive, long_turn
 	Text   string    `json:"text"`
 	TurnID string    `json:"turn_id"`
 	TS     time.Time `json:"ts"`
@@ -123,9 +126,10 @@ type episodeTurn struct {
 }
 
 type episodeEffect struct {
-	Kind, Target string
-	Seq          int64
-	TS           time.Time
+	Kind, Target, Step string
+	Seq                int64
+	TS                 time.Time
+	Failed             bool // exec only: non-zero exit or a failed step
 }
 
 type episodeFail struct {
@@ -136,6 +140,8 @@ type episodeFail struct {
 var (
 	destructiveCmd = regexp.MustCompile(`(?i)\bgit\s+push\b[^;&|\n]*\s(?:-f|--force)\b|\bgit\s+reset\s+--hard\b|\bgit\s+clean\s+-[a-z]*f|\bdrop\s+(?:table|database)\b|\bmkfs\b|\bdd\s+if=`)
 	rmRecursive    = regexp.MustCompile(`\brm\s+((?:-[a-zA-Z]+\s+|--[a-z-]+\s+)+)([^;&|\n]*)`)
+	testRunner     = regexp.MustCompile(`(?i)(?:^|[\s;&|(/])(?:pytest|py\.test|go\s+test|npm\s+(?:run\s+)?test|yarn\s+test|pnpm\s+(?:run\s+)?test|npx\s+(?:jest|vitest)|jest|vitest|cargo\s+test|mvn\s+test|gradle\s+test|make\s+(?:test|check)|ctest|rspec|phpunit|tox|nox|python3?\s+-m\s+(?:pytest|unittest))\b`)
+	commitMsgArg   = regexp.MustCompile(`(?s)\bgit\b[^;&|\n]*?\scommit\b.*?\s-(?:[a-zA-Z]*m|-message(?:=|\s))\s*("(?:[^"\\]|\\.)*"|'[^']*'|\S+)`)
 	vetoPrompt     = regexp.MustCompile(`(?i)^\s*(no\b|nope\b|stop\b|wait\b|revert\b|undo\b|don'?t\b|wrong\b|that'?s (not|wrong)\b)`)
 )
 
@@ -248,6 +254,28 @@ func (l *EventLog) ListEpisodes(ctx context.Context, q EpisodeQuery) (EpisodePag
 	}
 	flush(brk)
 	markOverlaps(page.Episodes, byID)
+	// The agent's latest episode ended with a question to the user: it is
+	// waiting for an answer.
+	latest := map[string]int{}
+	for i, e := range page.Episodes {
+		if j, ok := latest[e.AgentID]; !ok || e.LastActivity.After(page.Episodes[j].LastActivity) {
+			latest[e.AgentID] = i
+		}
+	}
+	for i := range page.Episodes {
+		page.Episodes[i].Importance += 3 * len(page.Episodes[i].Overlaps)
+	}
+	for i := range page.Episodes {
+		if j, ok := latest[page.Episodes[i].AgentID]; ok && j != i {
+			page.Episodes[i].Question = "" // a later episode followed it
+		}
+	}
+	for _, i := range latest {
+		if e := &page.Episodes[i]; e.Question != "" && e.Status != EpisodeRunning {
+			e.Status = EpisodeNeedsYou
+			e.Importance += 8
+		}
+	}
 	sort.SliceStable(page.Episodes, func(i, j int) bool {
 		return page.Episodes[i].LastActivity.After(page.Episodes[j].LastActivity)
 	})
@@ -255,8 +283,10 @@ func (l *EventLog) ListEpisodes(ctx context.Context, q EpisodeQuery) (EpisodePag
 }
 
 func (l *EventLog) loadEpisodeEffects(ctx context.Context, sub string, args []any, byID map[string]*episodeTurn) error {
-	rows, err := l.r.QueryContext(ctx, `SELECT s.turn_id, e.kind, e.target, e.seq, e.ts FROM effects e JOIN steps s USING (step_id)
-		WHERE s.turn_id IN (`+sub+`) AND (e.kind IN ('file_write', 'file_edit', 'git_commit', 'git_push') OR (e.kind = 'exec' AND (e.target LIKE '%rm %' OR e.target LIKE '%git %' OR lower(e.target) LIKE '%drop %' OR e.target LIKE '%mkfs%' OR e.target LIKE '%dd if=%')))
+	rows, err := l.r.QueryContext(ctx, `SELECT s.turn_id, s.step_id, e.kind, e.target, e.seq, e.ts,
+		(coalesce(json_extract(e.detail, '$.exit_code'), s.exit_code, 0) <> 0 OR s.ok = 0)
+		FROM effects e JOIN steps s USING (step_id)
+		WHERE s.turn_id IN (`+sub+`) AND e.kind IN ('file_write', 'file_edit', 'git_commit', 'git_push', 'exec')
 		ORDER BY e.seq`, args...)
 	if err != nil {
 		return err
@@ -265,10 +295,12 @@ func (l *EventLog) loadEpisodeEffects(ctx context.Context, sub string, args []an
 	for rows.Next() {
 		var id, ts string
 		var e episodeEffect
-		if err := rows.Scan(&id, &e.Kind, &e.Target, &e.Seq, &ts); err != nil {
+		var failed sql.NullBool
+		if err := rows.Scan(&id, &e.Step, &e.Kind, &e.Target, &e.Seq, &ts, &failed); err != nil {
 			return err
 		}
 		e.TS, _ = time.Parse(tsLayout, ts)
+		e.Failed = e.Kind == EffectExec && failed.Valid && failed.Bool
 		if t := byID[id]; t != nil {
 			t.effects = append(t.effects, e)
 		}
@@ -369,6 +401,11 @@ func buildEpisode(ts []*episodeTurn, brk string, seen time.Time) Episode {
 	writeSeq := map[string]int64{}
 	var destructive []string
 	var moments []Moment
+	stepCmd := map[string]string{}
+	failsByCmd := map[string]int{}
+	var flailCmd string
+	testFailing := map[string]bool{}
+	lastTest, lastTestFailed := "", false
 	totalFails := 0
 	for i, t := range ts {
 		ep.TurnIDs = append(ep.TurnIDs, t.TurnID)
@@ -386,6 +423,14 @@ func buildEpisode(ts []*episodeTurn, brk string, seen time.Time) Episode {
 		}
 		if end.After(ep.LastActivity) {
 			ep.LastActivity = end
+		}
+		if t.Ended != nil && t.Ended.Sub(t.Started) >= 45*time.Minute {
+			moments = append(moments, Moment{Kind: "long_turn", Text: "long turn: " + shortDur(t.Ended.Sub(t.Started)), TurnID: t.TurnID, TS: *t.Ended, Seq: t.SeqEnd, weight: 2})
+		}
+		for _, e := range t.effects {
+			if e.Kind == EffectExec {
+				stepCmd[e.Step] = e.Target
+			}
 		}
 		for _, e := range t.effects {
 			switch e.Kind {
@@ -406,6 +451,9 @@ func buildEpisode(ts []*episodeTurn, brk string, seen time.Time) Episode {
 				if e.Target != "" {
 					txt += " " + redact.ClipHead(e.Target, 12)
 				}
+				if subj := commitSubject(stepCmd[e.Step]); subj != "" {
+					txt += ": " + redact.ClipHead(subj, 60)
+				}
 				moments = append(moments, Moment{Kind: "commit", Text: txt, TurnID: t.TurnID, TS: e.TS, Seq: e.Seq, weight: 3})
 			case EffectGitPush:
 				ep.Pushes++
@@ -415,6 +463,24 @@ func buildEpisode(ts []*episodeTurn, brk string, seen time.Time) Episode {
 				}
 				moments = append(moments, Moment{Kind: "push", Text: txt, TurnID: t.TurnID, TS: e.TS, Seq: e.Seq, weight: 6})
 			case EffectExec:
+				key := redact.ClipHead(normalizeCommand(firstLine(e.Target, 400)), 120)
+				if e.Failed {
+					failsByCmd[key]++
+					if failsByCmd[key] >= 3 && (flailCmd == "" || failsByCmd[key] > failsByCmd[flailCmd]) {
+						flailCmd = key
+					}
+				}
+				if testRunner.MatchString(e.Target) {
+					lastTest, lastTestFailed = key, e.Failed
+					switch {
+					case e.Failed && !testFailing[key]:
+						testFailing[key] = true
+						moments = append(moments, Moment{Kind: "tests_failed", Text: "tests failed: " + redact.ClipHead(key, 60), TurnID: t.TurnID, TS: e.TS, Seq: e.Seq, weight: 6})
+					case !e.Failed && testFailing[key]:
+						testFailing[key] = false
+						moments = append(moments, Moment{Kind: "tests_recovered", Text: "tests pass again: " + redact.ClipHead(key, 50), TurnID: t.TurnID, TS: e.TS, Seq: e.Seq, weight: 4})
+					}
+				}
 				if isDestructive(e.Target) {
 					c := firstLine(e.Target, 100)
 					destructive = append(destructive, c)
@@ -469,6 +535,9 @@ func buildEpisode(ts []*episodeTurn, brk string, seen time.Time) Episode {
 		ep.LeftOff, ep.LeftOffTurn = "working on: "+firstLine(last.Prompt, 200), last.TurnID
 	} else if s := strings.TrimSpace(last.Summary); s != "" {
 		ep.LeftOff, ep.LeftOffTurn = lastParagraph(s, 240), last.TurnID
+		if last.Outcome == "done" {
+			ep.Question = endingQuestion(s)
+		}
 	}
 	// Key moments: the heaviest few, shown in time order.
 	sort.SliceStable(moments, func(i, j int) bool { return moments[i].weight > moments[j].weight })
@@ -479,7 +548,63 @@ func buildEpisode(ts []*episodeTurn, brk string, seen time.Time) Episode {
 	ep.Moments = append(ep.Moments, moments...)
 	ep.Headline = episodeHeadline(ep, ts)
 	ep.Why = episodeWhy(ep, destructive)
+	if flailCmd != "" && len(ep.Why) < episodeMaxWhy {
+		ep.Why = append(ep.Why, fmt.Sprintf("the same command failed %d times: %s", failsByCmd[flailCmd], redact.ClipHead(flailCmd, 80)))
+	}
+	if lastTest != "" && lastTestFailed && ep.Status != EpisodeRunning && len(ep.Why) < episodeMaxWhy {
+		ep.Why = append(ep.Why, "tests were still failing at the end: "+redact.ClipHead(lastTest, 80))
+	}
+	for _, m := range moments {
+		ep.Importance += m.weight
+	}
+	ep.Importance += 5 * len(ep.Why)
+	if ep.Checks.Fail > 0 {
+		ep.Importance += 5
+	}
 	return ep
+}
+
+// commitSubject is the first line of a git commit message given with -m in
+// the command (a heredoc message: its first line).
+func commitSubject(cmd string) string {
+	m := commitMsgArg.FindStringSubmatch(cmd)
+	if m == nil {
+		return ""
+	}
+	msg := m[1]
+	if strings.HasPrefix(msg, `"$(cat`) || strings.HasPrefix(msg, `"$(`) {
+		// -m "$(cat <<'EOF'\nsubject\n...EOF\n)": the line after the heredoc opener.
+		i := strings.Index(cmd, m[1])
+		rest := cmd[i:]
+		if j := strings.IndexByte(rest, '\n'); j >= 0 {
+			return firstLine(rest[j+1:], 120)
+		}
+		return ""
+	}
+	if len(msg) >= 2 && (msg[0] == '"' || msg[0] == '\'') {
+		msg = msg[1 : len(msg)-1]
+	}
+	msg = strings.ReplaceAll(msg, `\"`, `"`)
+	return firstLine(strings.ReplaceAll(msg, `\n`, "\n"), 120)
+}
+
+var questionSentence = regexp.MustCompile(`[^.!?\n]*\?`)
+
+// endingQuestion is the question a final message ends with ("" if its last
+// paragraph asks nothing).
+func endingQuestion(s string) string {
+	paras := strings.Split(strings.TrimSpace(s), "\n\n")
+	p := strings.TrimSpace(paras[len(paras)-1])
+	if !strings.Contains(p, "?") {
+		return ""
+	}
+	qs := questionSentence.FindAllString(p, -1)
+	if len(qs) == 0 {
+		return ""
+	}
+	q := strings.TrimSpace(qs[len(qs)-1])
+	q = strings.TrimLeft(q, "-•> ")
+	return redact.ClipHead(strings.Join(strings.Fields(q), " "), 200)
 }
 
 // lastParagraph is the end of the agent's final message, where the outcome

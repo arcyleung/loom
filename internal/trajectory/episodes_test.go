@@ -171,3 +171,66 @@ func TestIsDestructiveAndTaskTitle(t *testing.T) {
 		t.Fatalf("bare task title = %q", got)
 	}
 }
+
+func TestEpisodePatterns(t *testing.T) {
+	l := openTestLog(t)
+	f := &epFixture{t: t, l: l}
+	ctx := context.Background()
+	base := time.Now().UTC().Add(-3 * time.Hour).Truncate(time.Second)
+	f.turn("r", "r:t1", "agent-a", "/w", "main", "fix the flaky test", "done", "Done.", base, 50*time.Minute,
+		"exec go test ./...", "exec go test ./...", "exec go test ./...", "exec go test ./...")
+	// Mark the first three test runs failed, the last one passing.
+	f.exec(`UPDATE effects SET detail = '{"exit_code":1}' WHERE target = 'go test ./...' AND seq IN (SELECT seq FROM effects WHERE target = 'go test ./...' ORDER BY seq LIMIT 3)`)
+	f.exec(`UPDATE effects SET detail = '{"exit_code":0}' WHERE target = 'go test ./...' AND detail IS NULL`)
+	f.turn("r", "r:t2", "agent-a", "/w", "main", "commit it", "done", "Committed the fix.\n\nShould I also push it to origin, or wait for review?", base.Add(55*time.Minute), time.Minute,
+		"exec git commit -am \"Fix flaky clock test\"", "git_commit 1a2b3c4")
+	page, err := l.ListEpisodes(ctx, EpisodeQuery{Since: base.Add(-time.Hour)})
+	if err != nil || len(page.Episodes) != 1 {
+		t.Fatalf("episodes = %d %v", len(page.Episodes), err)
+	}
+	e := page.Episodes[0]
+	if e.Status != EpisodeNeedsYou || e.Question != "Should I also push it to origin, or wait for review?" {
+		t.Fatalf("status/question = %s %q", e.Status, e.Question)
+	}
+	texts := []string{}
+	for _, m := range e.Moments {
+		texts = append(texts, m.Kind+"="+m.Text)
+	}
+	got := strings.Join(texts, " | ")
+	for _, want := range []string{"tests_failed=tests failed: go test ./...", "tests_recovered=", "long_turn=long turn: 50m", "commit=committed 1a2b3c4: Fix flaky clock test"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("moments %q lack %q", got, want)
+		}
+	}
+	if len(e.Why) == 0 || !strings.Contains(strings.Join(e.Why, "|"), "the same command failed 3 times: go test ./...") {
+		t.Fatalf("why = %q", e.Why)
+	}
+	if e.Importance <= 0 {
+		t.Fatalf("importance = %d", e.Importance)
+	}
+}
+
+func TestCommitSubjectAndQuestion(t *testing.T) {
+	for cmd, want := range map[string]string{
+		`git commit -m "Add inbox"`:                                        "Add inbox",
+		`git commit -am 'fix: typo'`:                                       "fix: typo",
+		`git -C /w commit -q -m "a \"b\" c"`:                               `a "b" c`,
+		"git commit -q -F - <<'EOF'\nSubject here\nEOF":                    "",
+		"git commit -m \"$(cat <<'EOF'\nHeredoc subject\n\nbody\nEOF\n)\"": "Heredoc subject",
+		`git status`: "",
+	} {
+		if got := commitSubject(cmd); got != want {
+			t.Errorf("commitSubject(%q) = %q, want %q", cmd, got, want)
+		}
+	}
+	for msg, want := range map[string]string{
+		"Done. All tests pass.":                        "",
+		"Fixed it.\n\nWant me to push? I can also tag": "Want me to push?",
+		"Is this ok?\n\nI pushed it.":                  "",
+		"Two options:\n\n- **A** or **B**?":            "**A** or **B**?",
+	} {
+		if got := endingQuestion(msg); got != want {
+			t.Errorf("endingQuestion(%q) = %q, want %q", msg, got, want)
+		}
+	}
+}
