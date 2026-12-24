@@ -10,7 +10,7 @@ import (
 
 // inbox serves the notification inbox of finished turns.
 //
-//	GET  /api/v1/inbox?filter=unread|all&agent_id=&before=&limit=
+//	GET  /api/v1/inbox?filter=unread|all&q=&agent_id=&before=&limit=
 //	POST /api/v1/inbox {"action":"read"|"unread","turn_ids":[...]} or {"action":"read_all"}
 func (s *Server) inbox(w http.ResponseWriter, r *http.Request) {
 	if s.Events == nil {
@@ -19,7 +19,7 @@ func (s *Server) inbox(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.Method {
 	case http.MethodGet:
-		q := trajectory.InboxQuery{AgentID: queryGet(r, "agent_id")}
+		q := trajectory.InboxQuery{AgentID: queryGet(r, "agent_id"), Search: queryGet(r, "q")}
 		switch f := queryGet(r, "filter"); f {
 		case "", "all":
 		case "unread":
@@ -47,7 +47,7 @@ func (s *Server) inbox(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "query_failed"})
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"schema": "loom.inbox.v1", "items": page.Items, "unread": page.Unread, "read_before": page.ReadBefore, "more": page.More})
+		writeJSON(w, http.StatusOK, map[string]any{"schema": "loom.inbox.v1", "items": page.Items, "unread": page.Unread, "read_before": page.ReadBefore, "more": page.More, "terms": page.Terms, "matches": page.Matches})
 	case http.MethodPost:
 		var req struct {
 			Action  string   `json:"action"`

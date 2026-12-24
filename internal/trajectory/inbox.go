@@ -46,6 +46,8 @@ type InboxItem struct {
 	Kind    string `json:"kind"` // turn_ended
 	Read    bool   `json:"read"`
 	Preview string `json:"preview,omitempty"`
+	// Snippet is the text around the first search match (search only).
+	Snippet string `json:"snippet,omitempty"`
 }
 
 // InboxQuery filters ListInbox.
@@ -54,6 +56,10 @@ type InboxQuery struct {
 	AgentID    string
 	Before     time.Time // on ended, for paging
 	Limit      int       // default 50, max 200
+	// Search: words and "quoted phrases", all of which must appear
+	// (case-insensitive) in the prompt, the final message, the cwd, the
+	// branch, the session title or a written file path.
+	Search string
 }
 
 // InboxPage is one page of the inbox.
@@ -62,7 +68,99 @@ type InboxPage struct {
 	Unread     int         `json:"unread"`
 	ReadBefore time.Time   `json:"read_before"`
 	More       bool        `json:"more"`
+	Terms      []string    `json:"terms,omitempty"`   // the parsed search terms
+	Matches    int         `json:"matches,omitempty"` // turns matching the search and filter
 }
+
+const (
+	inboxMaxTerms   = 10
+	inboxMaxTermLen = 200
+)
+
+// ParseInboxSearch splits a search into terms: "quoted phrases" stay
+// together, everything else splits on spaces. Terms are lower-cased.
+func ParseInboxSearch(q string) []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(t string) {
+		t = strings.ToLower(strings.Join(strings.Fields(t), " "))
+		if t == "" || seen[t] || len(out) >= inboxMaxTerms {
+			return
+		}
+		if len(t) > inboxMaxTermLen {
+			t = t[:inboxMaxTermLen]
+		}
+		seen[t] = true
+		out = append(out, t)
+	}
+	for q != "" {
+		q = strings.TrimLeft(q, " \t\n")
+		if q == "" {
+			break
+		}
+		if q[0] == '"' {
+			if j := strings.IndexByte(q[1:], '"'); j >= 0 {
+				add(q[1 : 1+j])
+				q = q[2+j:]
+				continue
+			}
+			q = q[1:] // unbalanced quote: treat the rest as words
+			continue
+		}
+		j := strings.IndexAny(q, " \t\n\"")
+		if j < 0 {
+			j = len(q)
+		}
+		add(q[:j])
+		q = q[j:]
+	}
+	return out
+}
+
+func likePattern(term string) string {
+	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	return "%" + r.Replace(term) + "%"
+}
+
+// inboxSearchCond is the SQL condition for one term (6 placeholders). The
+// file-path part is an uncorrelated IN, evaluated once, not per turn.
+const inboxSearchCond = `(t.prompt LIKE ? ESCAPE '\' OR t.summary LIKE ? ESCAPE '\' OR r.title LIKE ? ESCAPE '\' OR t.cwd LIKE ? ESCAPE '\' OR t.git_branch LIKE ? ESCAPE '\'
+	OR t.turn_id IN (SELECT s.turn_id FROM effects e JOIN steps s ON s.step_id = e.step_id WHERE e.kind IN ('file_write', 'file_edit') AND e.target LIKE ? ESCAPE '\'))`
+
+// searchSnippet is ~200 characters around the first term found in the
+// final message or the prompt ("" if neither contains one).
+func searchSnippet(terms []string, texts ...string) string {
+	for _, txt := range texts {
+		low := strings.ToLower(txt)
+		best := -1
+		for _, t := range terms {
+			if i := strings.Index(low, t); i >= 0 && (best < 0 || i < best) {
+				best = i
+			}
+		}
+		if best < 0 {
+			continue
+		}
+		start, end := max(0, best-40), min(len(txt), best+160)
+		for start > 0 && !utf8RuneStart(txt[start]) {
+			start--
+		}
+		for end < len(txt) && !utf8RuneStart(txt[end]) {
+			end++
+		}
+		snip := strings.Join(strings.Fields(txt[start:end]), " ")
+		if start > 0 {
+			snip = "…" + snip
+		}
+		if end < len(txt) {
+			snip += "…"
+		}
+		return snip
+	}
+	return ""
+}
+
+func utf8RuneStart(b byte) bool { return b&0xC0 != 0x80 }
 
 // initInbox creates the inbox tables and seeds the watermark once.
 func initInbox(db *sql.DB, now time.Time) error {
@@ -115,6 +213,18 @@ func (l *EventLog) ListInbox(ctx context.Context, q InboxQuery) (InboxPage, erro
 	if q.AgentID != "" {
 		where, args = where+` AND r.agent_id = ?`, append(args, q.AgentID)
 	}
+	terms := ParseInboxSearch(q.Search)
+	if len(terms) > 0 {
+		page.Terms = terms
+		for _, t := range terms {
+			p := likePattern(t)
+			where, args = where+` AND `+inboxSearchCond, append(args, p, p, p, p, p, p)
+		}
+		// Total matches for the current filter (before paging).
+		if err := l.r.QueryRowContext(ctx, `SELECT count(*)`+from+where, args[1:]...).Scan(&page.Matches); err != nil {
+			return page, err
+		}
+	}
 	if !q.Before.IsZero() {
 		where, args = where+` AND t.ended < ?`, append(args, formatTS(q.Before))
 	}
@@ -123,7 +233,7 @@ func (l *EventLog) ListInbox(ctx context.Context, q InboxQuery) (InboxPage, erro
 		limit = inboxDefaultLimit
 	}
 	limit = min(limit, inboxMaxLimit)
-	rows, err := l.r.QueryContext(ctx, `SELECT `+turnSummaryCols+`, `+inboxUnread+`, t.summary`+from+where+
+	rows, err := l.r.QueryContext(ctx, `SELECT `+turnSummaryCols+`, `+inboxUnread+`, t.summary, t.prompt`+from+where+
 		fmt.Sprintf(` ORDER BY t.ended DESC, t.turn_id DESC LIMIT %d`, limit+1), args...)
 	if err != nil {
 		return page, err
@@ -132,13 +242,16 @@ func (l *EventLog) ListInbox(ctx context.Context, q InboxQuery) (InboxPage, erro
 	for rows.Next() {
 		var it InboxItem
 		var unread bool
-		var summary string
-		ts, err := scanTurnSummary(extraScanner{rows, []any{&unread, &summary}}, 300)
+		var summary, prompt string
+		ts, err := scanTurnSummary(extraScanner{rows, []any{&unread, &summary, &prompt}}, 300)
 		if err != nil {
 			return page, err
 		}
 		it.TurnSummary, it.Kind, it.Read = ts, "turn_ended", !unread
 		it.Preview = redact.ClipHead(strings.TrimSpace(summary), inboxPreviewClip)
+		if len(terms) > 0 {
+			it.Snippet = searchSnippet(terms, summary, prompt)
+		}
 		page.Items = append(page.Items, it)
 	}
 	if err := rows.Err(); err != nil {

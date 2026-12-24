@@ -389,7 +389,16 @@ shows the unread count, refreshed every 30s. Each row shows:
 - the failed-check count, artifacts and steps.
 
 Unread rows are bold with a blue dot. **Unread** / **All** switches the
-list, and **mark all read** clears it. Opening a row (click, Enter, or
+list, and **mark all read** clears it.
+
+The search box (`/` focuses it, Esc clears it) works like a mail search.
+Type words and `"quoted phrases"`; a turn matches when every one of them
+appears, ignoring case, in its prompt, the agent's final message, the
+working directory, the git branch, the session title or a path it wrote.
+Terms match anywhere in the text, so `checker` also finds `checkers`, and
+`webui/app.js` finds edits to that file. Matches are highlighted. Each row
+shows the text around the first match, and the toolbar shows the number of
+matches. Search combines with **Unread** / **All**. Opening a row (click, Enter, or
 `j`/`k` to move) marks it read and shows the turn's card on the right.
 **mark unread** (or `u`) puts it back. Read state is kept on the head, so
 every browser sees the same inbox. A new event log starts with the last 24h
@@ -555,7 +564,7 @@ $LOOM_TOKEN`.
 | `GET /api/v1/turns?agent_id=&site_id=&run_id=&outcome=&since=&until=&after_seq=&before_seq=&untranscribed=&limit=&order=` | turn summaries (limit 50, max 500) |
 | `GET /api/v1/turns/{id}` | one turn with steps, effects, contracts, checks and evidence |
 | `GET /api/v1/artifacts?kind=&path=&agent_id=&site_id=&turn_id=&since=&until=&limit=` | effects, newest first (limit 50, max 1000) |
-| `GET /api/v1/inbox?filter=unread\|all&agent_id=&before=&limit=` | finished turns newest first, each with `read`, `kind` (`turn_ended`) and `preview` (start of the final message); also `unread` (total), `read_before` (watermark) and `more`; page with `before` = the last item's `ended` (limit 50, max 200) |
+| `GET /api/v1/inbox?filter=unread\|all&q=&agent_id=&before=&limit=` | finished turns newest first, each with `read`, `kind` (`turn_ended`) and `preview` (start of the final message); with `q` (words and `"phrases"`, all required, case-insensitive) also `snippet` per item and `terms`/`matches`; always `unread` (total), `read_before` (watermark) and `more`; page with `before` = the last item's `ended` (limit 50, max 200) |
 | `POST /api/v1/inbox` | `{"action": "read\|unread", "turn_ids": [...]}` (1–500 ids; unknown ids are ignored) or `{"action": "read_all"}` |
 | `GET /api/v1/episodes?since=&until=&agent_id=&gap=` | episodes of the turns active in the range (default the last 24h; `gap` default 30m): status, break reason, turn ids, counts, files, goal, templated `headline`, `why`, `left_off`, `question`, `importance`, `uncommitted`, `moments`, `first_fail`, `overlaps`, `new_turns`; plus `last_seen` |
 | `POST /api/v1/episodes/seen` | `{"at"?}` (default now): record that you caught up |
